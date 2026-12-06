@@ -1,0 +1,153 @@
+from dataclasses import replace
+
+import pytest
+
+from fstrack.airports import AirportDB
+from fstrack.logbook import Logbook
+from fstrack.models import Telemetry, destination
+from fstrack.tracker import FlightTracker
+
+KSEA = (47.4502, -122.3088)
+
+
+@pytest.fixture
+def airports(tmp_path):
+    db = AirportDB(tmp_path / "none.csv")
+    db.load_rows([
+        {"ident": "KSEA", "type": "large_airport", "name": "Seattle Tacoma", "latitude_deg": "47.4502", "longitude_deg": "-122.3088"},
+        {"ident": "KPDX", "type": "large_airport", "name": "Portland", "latitude_deg": "45.5887", "longitude_deg": "-122.5975"},
+        {"ident": "WA01", "type": "heliport", "name": "Some Heliport", "latitude_deg": "47.4510", "longitude_deg": "-122.3080"},
+    ])
+    return db
+
+
+@pytest.fixture
+def tracker(airports):
+    return FlightTracker(Logbook(":memory:"), airports)
+
+
+class Flight:
+    """Builds a plausible telemetry stream, one second per sample."""
+
+    def __init__(self, start=KSEA):
+        self.t = Telemetry(sim="demo", timestamp=1_000_000.0, lat=start[0], lon=start[1], alt_ft=400, agl_ft=0,
+                           heading=180, ground_speed_kt=0, ias_kt=0, vs_fpm=0, on_ground=True,
+                           engines_running=True, aircraft="B738")
+
+    def step(self, **kw):
+        t = self.t
+        lat, lon = destination(t.lat, t.lon, t.heading, kw.get("ground_speed_kt", t.ground_speed_kt) / 3600)
+        self.t = replace(t, timestamp=t.timestamp + 1, lat=lat, lon=lon, **kw)
+        return self.t
+
+
+def run(tracker, f, n, **kw):
+    events = []
+    for _ in range(n):
+        events += tracker.update(f.step(**kw))
+    return events
+
+
+def full_flight(tracker, f, touchdown_vs=-150):
+    ev = run(tracker, f, 3)  # parked
+    ev += run(tracker, f, 30, ground_speed_kt=15)  # taxi
+    ev += run(tracker, f, 20, ground_speed_kt=140, ias_kt=140)  # roll
+    ev += run(tracker, f, 120, on_ground=False, ground_speed_kt=250, agl_ft=3000, alt_ft=3400, vs_fpm=1500)
+    ev += run(tracker, f, 3, on_ground=False, ground_speed_kt=140, agl_ft=10, alt_ft=410, vs_fpm=touchdown_vs)
+    ev += run(tracker, f, 20, on_ground=True, ground_speed_kt=60, agl_ft=0, alt_ft=400, vs_fpm=0)
+    ev += run(tracker, f, 30, ground_speed_kt=12)
+    ev += run(tracker, f, 10, ground_speed_kt=0, engines_running=False)
+    return ev
+
+
+def test_complete_flight_is_logged(tracker):
+    f = Flight()
+    ev = full_flight(tracker, f, touchdown_vs=-212)
+    assert ev == ["block_off", "takeoff", "touchdown:-212", "block_on"]
+    assert tracker.phase == "idle"
+    [row] = tracker.logbook.list_flights()
+    assert row["status"] == "complete"
+    assert row["dep_ident"] == "KSEA"  # large airport preferred over the slightly closer heliport
+    assert row["landing_vs_fpm"] == -212
+    assert row["landings"] == 1
+    assert row["distance_nm"] > 8
+    assert row["max_alt_ft"] == 3400
+    assert row["block_off"] < row["takeoff"] < row["landing"] < row["block_on"]
+    detail = tracker.logbook.get_flight(row["id"])
+    assert len(detail["track"]) > 20
+
+
+def test_taxi_without_takeoff_is_discarded(tracker):
+    f = Flight()
+    assert run(tracker, f, 30, ground_speed_kt=15) == ["block_off"]
+    assert tracker.end("disconnect") == ["discarded:disconnect"]
+    assert tracker.logbook.list_flights() == []
+
+
+def test_bounce_keeps_first_touchdown(tracker):
+    f = Flight()
+    run(tracker, f, 5, ground_speed_kt=15)
+    run(tracker, f, 3, ground_speed_kt=140)
+    run(tracker, f, 60, on_ground=False, ground_speed_kt=200, agl_ft=2000, vs_fpm=500)
+    ev = run(tracker, f, 1, on_ground=False, agl_ft=5, vs_fpm=-400)
+    ev += run(tracker, f, 1, on_ground=True, agl_ft=0, ground_speed_kt=130)
+    ev += run(tracker, f, 2, on_ground=False, agl_ft=25, vs_fpm=-100, ground_speed_kt=125)
+    ev += run(tracker, f, 1, on_ground=True, agl_ft=0, ground_speed_kt=120)
+    assert ev == ["touchdown:-400", "bounce"]
+    assert tracker.flight["landings"] == 1
+
+
+def test_touch_and_go_counts_two_landings(tracker):
+    f = Flight()
+    run(tracker, f, 5, ground_speed_kt=15)
+    run(tracker, f, 3, ground_speed_kt=140)
+    run(tracker, f, 60, on_ground=False, agl_ft=1000, vs_fpm=0)
+    run(tracker, f, 1, on_ground=False, agl_ft=5, vs_fpm=-300)
+    run(tracker, f, 5, on_ground=True, agl_ft=0)
+    run(tracker, f, 30, on_ground=False, agl_ft=1000, vs_fpm=800)
+    run(tracker, f, 1, on_ground=False, agl_ft=5, vs_fpm=-120)
+    run(tracker, f, 5, on_ground=True, agl_ft=0)
+    assert tracker.flight["landings"] == 2
+    assert tracker.flight["landing_vs_fpm"] == -120
+
+
+def test_disconnect_in_air_saves_incomplete(tracker):
+    f = Flight()
+    run(tracker, f, 5, ground_speed_kt=15)
+    run(tracker, f, 3, ground_speed_kt=140)
+    run(tracker, f, 200, on_ground=False, ground_speed_kt=250, agl_ft=5000)
+    assert tracker.end("disconnect") == ["incomplete:disconnect"]
+    [row] = tracker.logbook.list_flights()
+    assert row["status"] == "incomplete"
+    assert row["distance_nm"] > 10
+
+
+def test_spawn_in_air(tracker):
+    f = Flight()
+    ev = run(tracker, f, 1, on_ground=False, ground_speed_kt=200, agl_ft=3000)
+    assert ev == ["started_airborne"]
+    assert tracker.flight["dep_ident"] is None
+
+
+def test_teleport_ends_flight_and_paused_is_ignored(tracker):
+    f = Flight()
+    run(tracker, f, 10, ground_speed_kt=15)
+    assert tracker.update(replace(f.step(), paused=True, lat=0.0)) == []
+    jumped = replace(f.step(), lat=45.5887, lon=-122.5975, ground_speed_kt=0)
+    assert tracker.update(jumped) == ["discarded:teleport"]
+    assert tracker.phase == "idle"
+
+
+def test_null_position_from_sim_menu_ignored(tracker):
+    f = Flight()
+    assert tracker.update(replace(f.step(), lat=0.0, lon=0.0, on_ground=False, agl_ft=5000, ground_speed_kt=300)) == []
+    assert tracker.phase == "idle"
+
+
+def test_back_to_back_flights(tracker):
+    f = Flight()
+    full_flight(tracker, f)
+    f.t = replace(f.t, engines_running=True)
+    full_flight(tracker, f)
+    flights = tracker.logbook.list_flights()
+    assert [x["status"] for x in flights] == ["complete", "complete"]

@@ -1,0 +1,118 @@
+"""SQLite logbook: one row per flight plus its recorded track."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS flights (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    status TEXT NOT NULL,            -- active, complete, incomplete
+    sim TEXT NOT NULL,
+    aircraft TEXT,
+    dep_ident TEXT, dep_name TEXT, dep_lat REAL, dep_lon REAL,
+    arr_ident TEXT, arr_name TEXT, arr_lat REAL, arr_lon REAL,
+    block_off REAL, takeoff REAL, landing REAL, block_on REAL,
+    distance_nm REAL DEFAULT 0,
+    max_alt_ft REAL DEFAULT 0,
+    landing_vs_fpm REAL,
+    landings INTEGER DEFAULT 0,
+    notes TEXT
+);
+CREATE TABLE IF NOT EXISTS track (
+    flight_id INTEGER NOT NULL REFERENCES flights(id) ON DELETE CASCADE,
+    t REAL NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,
+    alt_ft REAL, gs_kt REAL, vs_fpm REAL, hdg REAL, on_ground INTEGER
+);
+CREATE INDEX IF NOT EXISTS track_flight ON track(flight_id, t);
+"""
+
+FLIGHT_FIELDS = (
+    "status sim aircraft dep_ident dep_name dep_lat dep_lon arr_ident arr_name arr_lat arr_lon "
+    "block_off takeoff landing block_on distance_nm max_alt_ft landing_vs_fpm landings notes"
+).split()
+
+
+class Logbook:
+    def __init__(self, path: Path | str):
+        if isinstance(path, Path):
+            path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.lock = threading.Lock()
+        with self.lock:
+            self.db.execute("PRAGMA foreign_keys = ON")
+            self.db.executescript(SCHEMA)
+            # A crash or kill mid-flight leaves "active" rows behind.
+            self.db.execute("UPDATE flights SET status = 'incomplete' WHERE status = 'active'")
+            self.db.commit()
+
+    def create_flight(self, **fields) -> int:
+        cols = [k for k in fields if k in FLIGHT_FIELDS]
+        with self.lock:
+            cur = self.db.execute(
+                f"INSERT INTO flights ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+                [fields[c] for c in cols],
+            )
+            self.db.commit()
+            return int(cur.lastrowid)
+
+    def update_flight(self, flight_id: int, **fields) -> None:
+        cols = [k for k in fields if k in FLIGHT_FIELDS]
+        if not cols:
+            return
+        with self.lock:
+            self.db.execute(
+                f"UPDATE flights SET {', '.join(f'{c} = ?' for c in cols)} WHERE id = ?",
+                [fields[c] for c in cols] + [flight_id],
+            )
+            self.db.commit()
+
+    def add_points(self, flight_id: int, points: list[tuple]) -> None:
+        """points: (t, lat, lon, alt_ft, gs_kt, vs_fpm, hdg, on_ground)."""
+        if not points:
+            return
+        with self.lock:
+            self.db.executemany(
+                "INSERT INTO track VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(flight_id, *p) for p in points],
+            )
+            self.db.commit()
+
+    def delete_flight(self, flight_id: int) -> bool:
+        with self.lock:
+            cur = self.db.execute("DELETE FROM flights WHERE id = ?", (flight_id,))
+            self.db.commit()
+            return cur.rowcount > 0
+
+    def list_flights(self, limit: int = 500) -> list[dict]:
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT * FROM flights ORDER BY COALESCE(block_off, takeoff) DESC, id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_flight(self, flight_id: int) -> dict | None:
+        with self.lock:
+            row = self.db.execute("SELECT * FROM flights WHERE id = ?", (flight_id,)).fetchone()
+            if row is None:
+                return None
+            pts = self.db.execute(
+                "SELECT t, lat, lon, alt_ft, gs_kt, vs_fpm, hdg, on_ground FROM track WHERE flight_id = ? ORDER BY t",
+                (flight_id,),
+            ).fetchall()
+        out = dict(row)
+        out["track"] = [list(p) for p in pts]
+        return out
+
+    def export_geojson(self, flight_id: int) -> str | None:
+        f = self.get_flight(flight_id)
+        if f is None:
+            return None
+        coords = [[p[2], p[1], round((p[3] or 0) * 0.3048, 1)] for p in f.pop("track")]
+        return json.dumps(
+            {"type": "Feature", "properties": f, "geometry": {"type": "LineString", "coordinates": coords}}
+        )

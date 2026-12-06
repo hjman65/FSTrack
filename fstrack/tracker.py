@@ -1,0 +1,270 @@
+"""Turns a stream of telemetry into logged flights.
+
+Phases:
+    idle      no flight in progress
+    taxi_out  moving on the ground before takeoff (block off has happened)
+    airborne  in the air
+    landed    on the ground after a landing (rollout / taxi in)
+
+A flight is saved when the aircraft stops after landing (engines off, or parked
+for a few minutes), and thrown away if it ends without ever leaving the ground.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import deque
+
+from .airports import AirportDB
+from .logbook import Logbook
+from .models import Telemetry, haversine_nm
+
+log = logging.getLogger(__name__)
+
+TAXI_START_KT = 5.0  # ground speed that counts as "block off"
+LIFTOFF_KT = 40.0  # airborne and at least this fast (or AGL below) counts as takeoff
+LIFTOFF_AGL_FT = 20.0
+STOPPED_KT = 1.0
+PARKED_ENGINES_OFF_S = 5.0  # stopped with engines off this long -> block on
+PARKED_ENGINES_ON_S = 180.0  # stopped with engines running this long -> block on
+BOUNCE_WINDOW_S = 10.0  # re-touchdown within this time is a bounce, not a new landing
+TOUCHDOWN_LOOKBACK_S = 1.5  # use the worst sink rate in this window before touchdown
+MIN_LOGGED_NM = 2.0  # unfinished flights shorter than this are not worth keeping
+POINT_INTERVAL_AIR_S = 5.0
+POINT_INTERVAL_GROUND_S = 10.0
+POINT_HEADING_CHANGE = 10.0
+FLUSH_INTERVAL_S = 30.0
+
+
+class FlightTracker:
+    def __init__(self, logbook: Logbook, airports: AirportDB | None = None):
+        self.logbook = logbook
+        self.airports = airports
+        self._reset()
+
+    # ------------------------------------------------------------------ state
+    def _reset(self) -> None:
+        self.phase = "idle"
+        self.flight_id: int | None = None
+        self.flight: dict = {}
+        self.prev: Telemetry | None = None
+        self.vs_history: deque[tuple[float, float]] = deque()
+        self.stopped_since: float | None = None
+        self.last_touchdown: float | None = None
+        self.points: list[tuple] = []
+        self.last_point: tuple[float, float] | None = None  # (t, heading)
+        self.last_flush = 0.0
+
+    def status(self) -> dict:
+        f = self.flight
+        return {
+            "phase": self.phase,
+            "flight_id": self.flight_id,
+            "dep_ident": f.get("dep_ident"),
+            "block_off": f.get("block_off"),
+            "takeoff": f.get("takeoff"),
+            "distance_nm": round(f.get("distance_nm", 0.0), 1),
+            "max_alt_ft": round(f.get("max_alt_ft", 0.0)),
+            "landing_vs_fpm": f.get("landing_vs_fpm"),
+            "landings": f.get("landings", 0),
+        }
+
+    # ------------------------------------------------------------------ input
+    def update(self, t: Telemetry) -> list[str]:
+        """Feed one sample. Returns the events it caused (for logging / UI)."""
+        if t.paused or (abs(t.lat) < 0.01 and abs(t.lon) < 0.01):
+            return []  # paused, or a sim menu reporting a null position
+        events: list[str] = []
+        prev = self.prev
+
+        if prev is not None and self._is_teleport(prev, t):
+            events += self.end("teleport")
+            prev = None
+
+        if self.flight_id is not None and prev is not None:
+            self.flight["distance_nm"] += haversine_nm(prev.lat, prev.lon, t.lat, t.lon)
+            self.flight["max_alt_ft"] = max(self.flight["max_alt_ft"], t.alt_ft)
+
+        if not t.on_ground:
+            self.vs_history.append((t.timestamp, t.vs_fpm))
+        while self.vs_history and t.timestamp - self.vs_history[0][0] > TOUCHDOWN_LOOKBACK_S:
+            self.vs_history.popleft()
+
+        handler = getattr(self, f"_on_{self.phase}")
+        events += handler(t)
+        self.prev = t
+
+        if self.flight_id is not None:
+            self._record_point(t, force=bool(events))
+            if events or t.timestamp - self.last_flush > FLUSH_INTERVAL_S:
+                self._flush()
+        return events
+
+    def end(self, reason: str = "disconnect") -> list[str]:
+        """The sim went away (or the aircraft was moved): close out the current flight."""
+        if self.flight_id is None:
+            self._reset()
+            return []
+        if self.phase == "taxi_out" or (self.flight["landings"] == 0 and self.flight["distance_nm"] < MIN_LOGGED_NM):
+            self.logbook.delete_flight(self.flight_id)
+            events = [f"discarded:{reason}"]
+        elif self.phase == "landed" and self.prev is not None:
+            events = self._complete(self.prev)
+        else:
+            self._flush()
+            self.logbook.update_flight(self.flight_id, status="incomplete", notes=f"ended: {reason}", **self._stats())
+            events = [f"incomplete:{reason}"]
+        self._reset()
+        return events
+
+    # ----------------------------------------------------------------- phases
+    def _on_idle(self, t: Telemetry) -> list[str]:
+        if self._lifted_off(t):
+            # Started (or loaded) in the air: log from here, departure unknown.
+            self._start(t, block_off=None, takeoff=t.timestamp)
+            self.phase = "airborne"
+            return ["started_airborne"]
+        if t.ground_speed_kt > TAXI_START_KT:
+            self._start(t, block_off=t.timestamp, takeoff=None)
+            self.phase = "taxi_out"
+            return ["block_off"]
+        return []
+
+    def _on_taxi_out(self, t: Telemetry) -> list[str]:
+        if self._lifted_off(t):
+            self.flight["takeoff"] = t.timestamp
+            if self.flight["dep_ident"] is None:
+                # The airport database may still have been loading at block off.
+                dep = self._airport(self.flight["dep_lat"], self.flight["dep_lon"])
+                self.flight["dep_ident"], self.flight["dep_name"] = dep["ident"], dep["name"]
+            self.logbook.update_flight(self.flight_id, takeoff=t.timestamp,
+                                       dep_ident=self.flight["dep_ident"], dep_name=self.flight["dep_name"])
+            self.phase = "airborne"
+            return ["takeoff"]
+        return []
+
+    def _on_airborne(self, t: Telemetry) -> list[str]:
+        if not t.on_ground:
+            return []
+        bounce = self.last_touchdown is not None and t.timestamp - self.last_touchdown < BOUNCE_WINDOW_S
+        self.last_touchdown = t.timestamp
+        self.phase = "landed"
+        self.stopped_since = None
+        if bounce:
+            return ["bounce"]
+        sink = min((vs for _, vs in self.vs_history), default=t.vs_fpm)
+        self.flight["landing_vs_fpm"] = round(sink)
+        self.flight["landing"] = t.timestamp
+        self.flight["landings"] += 1
+        self.logbook.update_flight(self.flight_id, **self._stats())
+        return [f"touchdown:{round(sink)}"]
+
+    def _on_landed(self, t: Telemetry) -> list[str]:
+        if not t.on_ground and self._lifted_off(t):
+            self.phase = "airborne"
+            return []  # touch-and-go or bounce; the next touchdown decides
+        if t.ground_speed_kt > STOPPED_KT:
+            self.stopped_since = None
+            return []
+        if self.stopped_since is None:
+            self.stopped_since = t.timestamp
+        parked_for = t.timestamp - self.stopped_since
+        limit = PARKED_ENGINES_OFF_S if t.engines_running is False else PARKED_ENGINES_ON_S
+        if parked_for >= limit:
+            events = self._complete(t)
+            self._reset()
+            self.prev = t
+            return events
+        return []
+
+    # ---------------------------------------------------------------- helpers
+    @staticmethod
+    def _lifted_off(t: Telemetry) -> bool:
+        return not t.on_ground and (t.ground_speed_kt > LIFTOFF_KT or t.agl_ft > LIFTOFF_AGL_FT)
+
+    @staticmethod
+    def _is_teleport(a: Telemetry, b: Telemetry) -> bool:
+        dt = max(0.1, b.timestamp - a.timestamp)
+        dist = haversine_nm(a.lat, a.lon, b.lat, b.lon)
+        plausible = max(a.ground_speed_kt, b.ground_speed_kt, 100.0) * dt / 3600.0 * 3 + 1.0
+        return dist > plausible
+
+    def _airport(self, lat: float, lon: float) -> dict:
+        a = self.airports.nearest(lat, lon) if self.airports else None
+        return {"ident": a.ident, "name": a.name} if a else {"ident": None, "name": None}
+
+    def _start(self, t: Telemetry, block_off: float | None, takeoff: float | None) -> None:
+        dep = self._airport(t.lat, t.lon) if t.on_ground else {"ident": None, "name": None}
+        self.flight = {
+            "sim": t.sim,
+            "aircraft": t.aircraft,
+            "dep_ident": dep["ident"],
+            "dep_name": dep["name"],
+            "dep_lat": t.lat,
+            "dep_lon": t.lon,
+            "block_off": block_off,
+            "takeoff": takeoff,
+            "distance_nm": 0.0,
+            "max_alt_ft": t.alt_ft,
+            "landing_vs_fpm": None,
+            "landing": None,
+            "landings": 0,
+        }
+        self.flight_id = self.logbook.create_flight(status="active", **self.flight)
+        log.info("Flight %s started (%s) at %s", self.flight_id, t.sim, dep["ident"] or "unknown")
+
+    def _stats(self) -> dict:
+        f = self.flight
+        return {
+            "distance_nm": round(f["distance_nm"], 2),
+            "max_alt_ft": round(f["max_alt_ft"]),
+            "landing_vs_fpm": f["landing_vs_fpm"],
+            "landing": f["landing"],
+            "landings": f["landings"],
+        }
+
+    def _complete(self, t: Telemetry) -> list[str]:
+        arr = self._airport(t.lat, t.lon)
+        self._record_point(t, force=True)
+        self._flush()
+        self.logbook.update_flight(
+            self.flight_id,
+            status="complete",
+            arr_ident=arr["ident"],
+            arr_name=arr["name"],
+            arr_lat=t.lat,
+            arr_lon=t.lon,
+            block_on=t.timestamp,
+            **self._stats(),
+        )
+        log.info("Flight %s complete at %s", self.flight_id, arr["ident"] or "unknown")
+        return ["block_on"]
+
+    def _record_point(self, t: Telemetry, force: bool = False) -> None:
+        if self.last_point is not None and not force:
+            last_t, last_hdg = self.last_point
+            interval = POINT_INTERVAL_GROUND_S if t.on_ground else POINT_INTERVAL_AIR_S
+            turned = abs((t.heading - last_hdg + 540) % 360 - 180) > POINT_HEADING_CHANGE
+            if t.timestamp - last_t < interval and not turned:
+                return
+        self.points.append(
+            (
+                t.timestamp,
+                round(t.lat, 6),
+                round(t.lon, 6),
+                round(t.alt_ft),
+                round(t.ground_speed_kt),
+                round(t.vs_fpm),
+                round(t.heading),
+                int(t.on_ground),
+            )
+        )
+        self.last_point = (t.timestamp, t.heading)
+
+    def _flush(self) -> None:
+        if self.flight_id is None:
+            return
+        self.logbook.add_points(self.flight_id, self.points)
+        self.points = []
+        self.last_flush = self.prev.timestamp if self.prev else 0.0
+        self.logbook.update_flight(self.flight_id, **self._stats())

@@ -1,2 +1,88 @@
 # FSTrack
-Tracker for Flight Simulation
+
+A live moving map and automatic logbook for flight simulators.
+
+- **Microsoft Flight Simulator 2020 / 2024**, through SimConnect
+- **X-Plane 12** (and 11), through X-Plane's built-in UDP data output. No plugin is needed.
+
+FSTrack runs on the same PC as your sim and opens a map in your browser. While you fly it shows
+your aircraft, its trail and live instruments. It also records each flight in your logbook on its own.
+
+## Features
+
+- **Live map** with dark, street and satellite layers, a follow-aircraft mode and an instrument strip
+  (ALT, AGL, IAS, GS, V/S, HDG).
+- **Automatic logbook.** FSTrack detects block off, takeoff, touchdown and block on without any button
+  presses:
+  - Departure and arrival airports come from the nearest airport in the public-domain
+    [OurAirports](https://ourairports.com/data/) data, which is downloaded once.
+  - It records block time, air time, distance flown and max altitude.
+  - It records the **landing rate**, ignoring bounces and counting touch-and-goes.
+  - Each flight keeps a recorded track. You can replay it on the map, colour-coded by altitude, with
+    an altitude profile.
+  - You can export any flight as GeoJSON.
+- **Some edge cases are handled.** Pausing the sim doesn't break timers. Moving the aircraft in the sim
+  (a teleport) ends the current flight. A taxi that never takes off is thrown away. A flight that ends
+  in the air, for example when the sim crashes or you quit mid-flight, is saved as *incomplete*.
+
+## Quick start (Windows)
+
+1. Install [Python 3.10+](https://www.python.org/downloads/) and tick **"Add python.exe to PATH"**.
+2. In this folder, run:
+
+   ```bat
+   pip install -e .
+   fstrack
+   ```
+
+3. Your browser opens at <http://localhost:8787>. Start MSFS or X-Plane. FSTrack finds whichever sim
+   is running and connects to it on its own.
+
+To try FSTrack without a sim, run `fstrack --sim demo`. It flies a sped-up Seattle → Portland hop.
+
+### X-Plane setup
+
+X-Plane accepts UDP data requests on port **49000** out of the box. If FSTrack can't connect, open
+**Settings → Network** in X-Plane and make sure incoming UDP traffic is accepted on port 49000.
+
+### MSFS setup
+
+No setup is needed. FSTrack uses the [Python-SimConnect](https://pypi.org/project/SimConnect/) package,
+which comes with `SimConnect.dll`.
+
+## Options
+
+```text
+fstrack [--sim auto|msfs|xplane|demo] [--port 8787] [--host 127.0.0.1]
+        [--xplane-host HOST] [--xplane-port 49000] [--data-dir DIR] [--no-browser]
+```
+
+- `--host 0.0.0.0` lets you open the map from a tablet or phone on your network, at
+  `http://<pc-ip>:8787`.
+- The logbook (`logbook.db`, which is SQLite) and the airport data are stored in
+  `%LOCALAPPDATA%\FSTrack` by default.
+
+## How a flight is detected
+
+| Phase    | Starts when                                                        |
+|----------|--------------------------------------------------------------------|
+| Taxi out | On the ground and moving faster than 5 kt (this is the block off)  |
+| Airborne | Off the ground and faster than 40 kt or higher than 20 ft AGL      |
+| Landed   | Back on the ground; the landing rate is the worst sink rate over the last 1.5 s |
+| Complete | Stopped with engines off for 5 s, or stopped for 3 min with engines on |
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+The code is laid out like this:
+
+- `fstrack/sources/` holds one connector per sim (`msfs.py`, `xplane.py`, `demo.py`), each producing
+  normalised `Telemetry`.
+- `fstrack/tracker.py` is the flight-phase state machine that writes to the logbook.
+- `fstrack/logbook.py` is SQLite storage.
+- `fstrack/server.py` is the FastAPI REST API, plus the `/ws/live` WebSocket feed.
+- `fstrack/static/` is the web UI, built with Leaflet and plain JS.

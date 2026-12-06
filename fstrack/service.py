@@ -1,0 +1,89 @@
+"""Background thread that finds a running sim, reads it, and feeds the tracker."""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections import deque
+
+from .models import Telemetry
+from .sources import SimSource
+from .tracker import FlightTracker
+
+log = logging.getLogger(__name__)
+
+POLL_INTERVAL_S = 0.1
+RETRY_INTERVAL_S = 3.0
+
+
+class TrackerService:
+    def __init__(self, sources: list[SimSource], tracker: FlightTracker):
+        self.sources = sources
+        self.tracker = tracker
+        self.lock = threading.Lock()
+        self.latest: Telemetry | None = None
+        self.source: SimSource | None = None
+        self.events: deque[dict] = deque(maxlen=50)
+        self.event_seq = 0
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="sim-reader", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=5)
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return {
+                "connected": self.source is not None,
+                "sim": self.source.label if self.source else None,
+                "searching": [s.label for s in self.sources],
+                "telemetry": self.latest.to_dict() if self.latest else None,
+                "flight": self.tracker.status(),
+                "events": list(self.events),
+            }
+
+    def _emit(self, events: list[str], t: Telemetry | None) -> None:
+        for e in events:
+            self.event_seq += 1
+            self.events.append({"seq": self.event_seq, "event": e, "t": t.timestamp if t else time.time()})
+            log.info("event: %s", e)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            for src in self.sources:
+                if self._stop.is_set():
+                    break
+                if src.connect():
+                    log.info("Connected to %s", src.label)
+                    self._read_loop(src)
+            self._stop.wait(RETRY_INTERVAL_S)
+
+    def _read_loop(self, src: SimSource) -> None:
+        with self.lock:
+            self.source = src
+        try:
+            while not self._stop.is_set():
+                try:
+                    t = src.read()
+                except ConnectionError as exc:
+                    log.info("Lost %s: %s", src.label, exc)
+                    break
+                if t is not None:
+                    with self.lock:
+                        events = self.tracker.update(t)
+                        self.latest = t
+                        self._emit(events, t)
+                self._stop.wait(POLL_INTERVAL_S)
+        finally:
+            src.close()
+            with self.lock:
+                self._emit(self.tracker.end("disconnect"), self.latest)
+                self.source = None
+                self.latest = None
