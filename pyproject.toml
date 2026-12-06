@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fstrack"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Live moving map and automatic logbook for MSFS 2020/2024 and X-Plane 12"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -20,6 +20,9 @@ dev = ["pytest>=8", "httpx>=0.27"]
 
 [project.scripts]
 fstrack = "fstrack.__main__:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "fstrack.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["fstrack*"]

@@ -96,3 +96,17 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
   .strip > div { min-width: 70px; padding: 4px 8px; border: 0; }
   .detail { top: auto; left: 12px; bottom: 12px; width: auto; max-height: 45%; }
 }
+
+.version { background: none; border: 0; color: var(--muted); font-size: 12px; font-family: var(--mono); padding: 4px; }
+.version:hover { color: var(--text); }
+.chip.update { margin-left: auto; border-color: var(--good); color: var(--good); }
+.chip.update:not(.hidden) + .pill { margin-left: 0; }
+
+.banner { top: 12px; left: 50%; transform: translateX(-50%); width: min(440px, calc(100% - 24px)); z-index: 950;
+  border-color: var(--good); }
+.banner .actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.banner .err { color: var(--bad); margin-top: 6px; font-size: 13px; }
+.btn.primary { background: #14532d; border-color: var(--good); color: #dcfce7; font-weight: 600; }
+.btn.primary:hover { background: #166534; }
+.progress { height: 6px; background: #1e293b; border-radius: 3px; margin-top: 10px; overflow: hidden; }
+.progress i { display: block; height: 100%; width: 0; background: var(--good); transition: width .3s; }

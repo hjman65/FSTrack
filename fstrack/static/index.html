@@ -15,7 +15,9 @@
       <button class="tab active" data-view="live">Live</button>
       <button class="tab" data-view="logbook">Logbook</button>
     </nav>
+    <button id="update-chip" class="chip update hidden" title="A new version of FSTrack is available">Update available</button>
     <div id="conn" class="pill off"><i></i><span>Connecting…</span></div>
+    <button id="version" class="version" title="Check for updates"></button>
   </header>
 
   <main>
@@ -58,6 +60,17 @@
       </div>
       <div id="detail" class="card panel detail hidden"></div>
     </section>
+
+    <div id="update-banner" class="card banner hidden">
+      <div id="update-text"></div>
+      <div class="progress hidden"><i id="update-bar"></i></div>
+      <div id="update-actions" class="actions">
+        <button id="update-now" class="btn primary">Update now</button>
+        <a id="update-download" class="btn primary hidden" target="_blank" rel="noopener">Download</a>
+        <a id="update-notes" class="btn" target="_blank" rel="noopener">What's new</a>
+        <button id="update-later" class="btn">Later</button>
+      </div>
+    </div>
 
     <div id="toast" class="toast hidden"></div>
   </main>
