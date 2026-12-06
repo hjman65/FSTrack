@@ -25,6 +25,29 @@ your aircraft, its trail and live instruments. It also records each flight in yo
   (a teleport) ends the current flight. A taxi that never takes off is thrown away. A flight that ends
   in the air, for example when the sim crashes or you quit mid-flight, is saved as *incomplete*.
 
+## SimBrief
+
+1. Open **Settings** and enter your SimBrief username or Pilot ID. You can find the Pilot ID on
+   simbrief.com under Account Settings.
+2. Plan your flight on SimBrief. **New on SimBrief** opens the planner pre-filled with your current
+   airport and aircraft.
+3. On the **Flight plan** tab, click **Import from SimBrief**.
+
+You then get:
+
+- **The route on the live map**, with waypoints labelled when you zoom in.
+- **Live progress:** the next waypoint with its distance and ETA, distance and ETA to your
+  destination, and distance to top of descent. An **Off route** warning appears if you're more than
+  5 nm off course; it stays quiet near the airports, where radar vectors are normal.
+- **Briefing cards** for departure and arrival: the METAR, runways with the planned runway
+  highlighted, and frequencies.
+- **The full OFP** inside FSTrack, plus a link to SimBrief's PDF.
+- **Plan vs actual in the logbook.** A flight that departs from the plan's origin is linked to the
+  plan. Its logbook entry compares planned and actual block time, air time, fuel used, distance and
+  destination, and draws the planned route under the flown track.
+
+At zoom level 11 and closer, the map also draws runways for every airport, using OurAirports data.
+
 ## Download (Windows)
 
 Download **FSTrack.exe** from the [Releases page](https://github.com/hjman65/FSTrack/releases) and

@@ -18,6 +18,7 @@ from collections import deque
 from .airports import AirportDB
 from .logbook import Logbook
 from .models import Telemetry, haversine_nm
+from .plan import PlanManager
 
 log = logging.getLogger(__name__)
 
@@ -37,9 +38,10 @@ FLUSH_INTERVAL_S = 30.0
 
 
 class FlightTracker:
-    def __init__(self, logbook: Logbook, airports: AirportDB | None = None):
+    def __init__(self, logbook: Logbook, airports: AirportDB | None = None, plans: PlanManager | None = None):
         self.logbook = logbook
         self.airports = airports
+        self.plans = plans
         self._reset()
 
     # ------------------------------------------------------------------ state
@@ -67,6 +69,8 @@ class FlightTracker:
             "max_alt_ft": round(f.get("max_alt_ft", 0.0)),
             "landing_vs_fpm": f.get("landing_vs_fpm"),
             "landings": f.get("landings", 0),
+            "plan_id": f.get("plan_id"),
+            "callsign": f.get("callsign"),
         }
 
     # ------------------------------------------------------------------ input
@@ -84,6 +88,8 @@ class FlightTracker:
         if self.flight_id is not None and prev is not None:
             self.flight["distance_nm"] += haversine_nm(prev.lat, prev.lon, t.lat, t.lon)
             self.flight["max_alt_ft"] = max(self.flight["max_alt_ft"], t.alt_ft)
+            if t.fuel_kg is not None:
+                self.flight["fuel_on_kg"] = t.fuel_kg
 
         if not t.on_ground:
             self.vs_history.append((t.timestamp, t.vs_fpm))
@@ -137,8 +143,11 @@ class FlightTracker:
                 # The airport database may still have been loading at block off.
                 dep = self._airport(self.flight["dep_lat"], self.flight["dep_lon"])
                 self.flight["dep_ident"], self.flight["dep_name"] = dep["ident"], dep["name"]
+            if not self.flight.get("plan_id"):  # plan imported after block off
+                self._link_plan(self.flight["dep_lat"], self.flight["dep_lon"])
             self.logbook.update_flight(self.flight_id, takeoff=t.timestamp,
-                                       dep_ident=self.flight["dep_ident"], dep_name=self.flight["dep_name"])
+                                       dep_ident=self.flight["dep_ident"], dep_name=self.flight["dep_name"],
+                                       plan_id=self.flight.get("plan_id"), callsign=self.flight.get("callsign"))
             self.phase = "airborne"
             return ["takeoff"]
         return []
@@ -209,13 +218,30 @@ class FlightTracker:
             "landing_vs_fpm": None,
             "landing": None,
             "landings": 0,
+            "fuel_off_kg": t.fuel_kg if t.on_ground else None,
+            "fuel_on_kg": t.fuel_kg,
+            "plan_id": None,
+            "callsign": None,
         }
+        if t.on_ground:
+            self._link_plan(t.lat, t.lon)
         self.flight_id = self.logbook.create_flight(status="active", **self.flight)
         log.info("Flight %s started (%s) at %s", self.flight_id, t.sim, dep["ident"] or "unknown")
+
+    def _link_plan(self, lat: float, lon: float) -> None:
+        """Attach the loaded SimBrief plan if this flight departs from its origin."""
+        plan = self.plans.match_origin(lat, lon) if self.plans else None
+        if plan is None:
+            return
+        self.logbook.save_plan(plan, self.plans.get()[1])
+        self.flight["plan_id"] = plan["ofp_id"]
+        self.flight["callsign"] = plan["callsign"]
+        log.info("Flight linked to SimBrief plan %s (%s)", plan["ofp_id"], plan["callsign"])
 
     def _stats(self) -> dict:
         f = self.flight
         return {
+            "fuel_on_kg": f.get("fuel_on_kg"),
             "distance_nm": round(f["distance_nm"], 2),
             "max_alt_ft": round(f["max_alt_ft"]),
             "landing_vs_fpm": f["landing_vs_fpm"],

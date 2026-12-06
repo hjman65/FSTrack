@@ -13,7 +13,9 @@
     <div class="brand">FS<span>Track</span></div>
     <nav>
       <button class="tab active" data-view="live">Live</button>
+      <button class="tab" data-view="plan">Flight plan</button>
       <button class="tab" data-view="logbook">Logbook</button>
+      <button class="tab" data-view="settings">Settings</button>
     </nav>
     <button id="update-chip" class="chip update hidden" title="A new version of FSTrack is available">Update available</button>
     <div id="conn" class="pill off"><i></i><span>Connecting…</span></div>
@@ -31,11 +33,18 @@
           <button id="follow" class="chip on" title="Keep the map centred on the aircraft">Follow</button>
         </div>
         <div id="route" class="route">—</div>
+        <div id="callsign" class="muted"></div>
         <dl class="grid3">
           <div><dt>Elapsed</dt><dd id="f-elapsed">—</dd></div>
           <div><dt>Distance</dt><dd id="f-dist">—</dd></div>
           <div><dt>Landing</dt><dd id="f-land">—</dd></div>
         </dl>
+        <div id="progress" class="progress-box hidden">
+          <div class="row between"><span class="muted">Next</span><span id="p-next"></span></div>
+          <div class="row between"><span class="muted">To destination</span><span id="p-dest"></span></div>
+          <div class="row between" id="p-tod-row"><span class="muted">Top of descent</span><span id="p-tod"></span></div>
+          <div id="p-off" class="offroute hidden">Off route</div>
+        </div>
         <div id="aircraft" class="muted"></div>
       </div>
 
@@ -46,6 +55,20 @@
         <div><dt>GS</dt><dd id="i-gs">—</dd><small>kt</small></div>
         <div><dt>V/S</dt><dd id="i-vs">—</dd><small>fpm</small></div>
         <div><dt>HDG</dt><dd id="i-hdg">—</dd><small>°T</small></div>
+      </div>
+    </section>
+
+    <!-- Flight plan view -->
+    <section id="plan" class="view hidden">
+      <div class="card panel">
+        <div class="row between">
+          <h2>Flight plan</h2>
+          <div class="row">
+            <button id="sb-new" class="btn" title="Open SimBrief's planner, pre-filled with where you are">New on SimBrief</button>
+            <button id="sb-import" class="btn primary">Import from SimBrief</button>
+          </div>
+        </div>
+        <div id="plan-body" class="scroll"></div>
       </div>
     </section>
 
@@ -60,6 +83,37 @@
       </div>
       <div id="detail" class="card panel detail hidden"></div>
     </section>
+
+    <!-- Settings view -->
+    <section id="settings" class="view hidden">
+      <div class="card panel settings">
+        <h2>Settings</h2>
+        <form id="settings-form">
+          <label>SimBrief username or Pilot ID
+            <input id="set-simbrief" type="text" autocomplete="off" maxlength="64" placeholder="e.g. jsmith or 123456">
+            <small class="muted">Find your Pilot ID on simbrief.com under Account Settings. FSTrack only reads your latest flight plan.</small>
+          </label>
+          <label>Weight units
+            <select id="set-weight">
+              <option value="">Same as my SimBrief plan</option>
+              <option value="kg">Kilograms (kg)</option>
+              <option value="lb">Pounds (lb)</option>
+            </select>
+          </label>
+          <div class="row"><button class="btn primary" type="submit">Save</button><span id="set-saved" class="muted"></span></div>
+        </form>
+        <hr>
+        <div class="row between"><span>FSTrack <span id="set-version"></span></span>
+          <button id="set-check" class="btn" type="button">Check for updates</button></div>
+      </div>
+    </section>
+
+    <div id="ofp-modal" class="modal hidden">
+      <div class="modal-box">
+        <div class="row between"><h2>Flight plan (OFP)</h2><button id="ofp-close" class="btn">✕</button></div>
+        <iframe id="ofp-frame" sandbox title="SimBrief OFP"></iframe>
+      </div>
+    </div>
 
     <div id="update-banner" class="card banner hidden">
       <div id="update-text"></div>

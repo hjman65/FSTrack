@@ -6,6 +6,7 @@ import math
 from dataclasses import asdict, dataclass
 
 EARTH_RADIUS_NM = 3440.065
+LB_PER_KG = 2.20462
 
 
 @dataclass
@@ -27,6 +28,7 @@ class Telemetry:
     on_ground: bool = False
     paused: bool = False
     engines_running: bool | None = None  # None when the sim does not report it
+    fuel_kg: float | None = None  # total fuel on board, None when unknown
     aircraft: str = ""
 
     def to_dict(self) -> dict:

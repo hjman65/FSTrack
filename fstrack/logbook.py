@@ -28,11 +28,26 @@ CREATE TABLE IF NOT EXISTS track (
     alt_ft REAL, gs_kt REAL, vs_fpm REAL, hdg REAL, on_ground INTEGER
 );
 CREATE INDEX IF NOT EXISTS track_flight ON track(flight_id, t);
+CREATE TABLE IF NOT EXISTS plans (
+    ofp_id TEXT PRIMARY KEY,
+    saved REAL,
+    summary TEXT NOT NULL,          -- JSON from simbrief.parse_ofp
+    ofp_html TEXT
+);
 """
+
+# Columns added after the first release; added to existing logbooks on open.
+MIGRATIONS = {
+    "plan_id": "TEXT",
+    "callsign": "TEXT",
+    "fuel_off_kg": "REAL",
+    "fuel_on_kg": "REAL",
+}
 
 FLIGHT_FIELDS = (
     "status sim aircraft dep_ident dep_name dep_lat dep_lon arr_ident arr_name arr_lat arr_lon "
-    "block_off takeoff landing block_on distance_nm max_alt_ft landing_vs_fpm landings notes"
+    "block_off takeoff landing block_on distance_nm max_alt_ft landing_vs_fpm landings notes "
+    "plan_id callsign fuel_off_kg fuel_on_kg"
 ).split()
 
 
@@ -46,6 +61,10 @@ class Logbook:
         with self.lock:
             self.db.execute("PRAGMA foreign_keys = ON")
             self.db.executescript(SCHEMA)
+            have = {r[1] for r in self.db.execute("PRAGMA table_info(flights)")}
+            for col, typ in MIGRATIONS.items():
+                if col not in have:
+                    self.db.execute(f"ALTER TABLE flights ADD COLUMN {col} {typ}")
             # A crash or kill mid-flight leaves "active" rows behind.
             self.db.execute("UPDATE flights SET status = 'incomplete' WHERE status = 'active'")
             self.db.commit()
@@ -82,6 +101,20 @@ class Logbook:
             )
             self.db.commit()
 
+    def save_plan(self, plan: dict, html: str | None) -> None:
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO plans (ofp_id, saved, summary, ofp_html) VALUES (?, strftime('%s','now'), ?, ?) "
+                "ON CONFLICT(ofp_id) DO UPDATE SET summary = excluded.summary, ofp_html = excluded.ofp_html",
+                (plan["ofp_id"], json.dumps(plan), html),
+            )
+            self.db.commit()
+
+    def get_plan(self, ofp_id: str) -> tuple[dict | None, str | None]:
+        with self.lock:
+            row = self.db.execute("SELECT summary, ofp_html FROM plans WHERE ofp_id = ?", (ofp_id,)).fetchone()
+        return (json.loads(row[0]), row[1]) if row else (None, None)
+
     def delete_flight(self, flight_id: int) -> bool:
         with self.lock:
             cur = self.db.execute("DELETE FROM flights WHERE id = ?", (flight_id,))
@@ -106,6 +139,7 @@ class Logbook:
             ).fetchall()
         out = dict(row)
         out["track"] = [list(p) for p in pts]
+        out["plan"] = self.get_plan(out["plan_id"])[0] if out.get("plan_id") else None
         return out
 
     def export_geojson(self, flight_id: int) -> str | None:
@@ -113,6 +147,7 @@ class Logbook:
         if f is None:
             return None
         coords = [[p[2], p[1], round((p[3] or 0) * 0.3048, 1)] for p in f.pop("track")]
+        f.pop("plan", None)
         return json.dumps(
             {"type": "Feature", "properties": f, "geometry": {"type": "LineString", "coordinates": coords}}
         )

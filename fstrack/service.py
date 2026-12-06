@@ -8,6 +8,7 @@ import time
 from collections import deque
 
 from .models import Telemetry
+from .plan import PlanManager
 from .sources import SimSource
 from .tracker import FlightTracker
 
@@ -18,9 +19,10 @@ RETRY_INTERVAL_S = 3.0
 
 
 class TrackerService:
-    def __init__(self, sources: list[SimSource], tracker: FlightTracker):
+    def __init__(self, sources: list[SimSource], tracker: FlightTracker, plans: PlanManager | None = None):
         self.sources = sources
         self.tracker = tracker
+        self.plans = plans
         self.lock = threading.Lock()
         self.latest: Telemetry | None = None
         self.source: SimSource | None = None
@@ -46,6 +48,8 @@ class TrackerService:
                 "searching": [s.label for s in self.sources],
                 "telemetry": self.latest.to_dict() if self.latest else None,
                 "flight": self.tracker.status(),
+                "plan": self.plans.summary() if self.plans else None,
+                "progress": self.plans.last_progress if self.plans else None,
                 "events": list(self.events),
             }
 
@@ -79,6 +83,8 @@ class TrackerService:
                     with self.lock:
                         events = self.tracker.update(t)
                         self.latest = t
+                        if self.plans:
+                            self.plans.update_progress(t, airborne=self.tracker.phase == "airborne")
                         self._emit(events, t)
                 self._stop.wait(POLL_INTERVAL_S)
         finally:
@@ -87,3 +93,5 @@ class TrackerService:
                 self._emit(self.tracker.end("disconnect"), self.latest)
                 self.source = None
                 self.latest = None
+                if self.plans:
+                    self.plans.update_progress(None, airborne=False)

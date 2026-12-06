@@ -38,6 +38,7 @@ SIMVARS: dict[str, tuple[bytes, bytes]] = {
     "bank": (b"PLANE BANK DEGREES", b"Degrees"),
     "on_ground": (b"SIM ON GROUND", b"Bool"),
     "eng_running": (b"GENERAL ENG COMBUSTION:1", b"Bool"),
+    "fuel_kg": (b"FUEL TOTAL QUANTITY WEIGHT", b"Kilograms"),
 }
 STRING_VARS: dict[str, tuple[bytes, bytes]] = {
     "atc_model": (b"ATC MODEL", b"String"),
@@ -125,6 +126,7 @@ class MSFSSource(SimSource):
             on_ground=v["on_ground"] >= 0.5,
             paused=False,
             engines_running=(v["eng_running"] >= 0.5) if "eng_running" in v else None,
+            fuel_kg=v.get("fuel_kg"),
             aircraft=self.aircraft,
         )
 

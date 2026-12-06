@@ -1,0 +1,150 @@
+{
+ "fetch": {
+  "userid": "123456",
+  "static_id": {},
+  "status": "Success"
+ },
+ "params": {
+  "request_id": "987654321",
+  "user_id": "123456",
+  "time_generated": "1796500000",
+  "units": "lbs"
+ },
+ "general": {
+  "icao_airline": "ASA",
+  "flight_number": "1234",
+  "route": "RIVRS COWLZ BTG",
+  "initial_altitude": "9000",
+  "costindex": "30",
+  "route_distance": "121",
+  "air_distance": "125"
+ },
+ "origin": {
+  "icao_code": "KSEA",
+  "iata_code": "SEA",
+  "name": "SEATTLE-TACOMA INTL",
+  "pos_lat": "47.449000",
+  "pos_long": "-122.309300",
+  "elevation": "433",
+  "plan_rwy": "16L",
+  "metar": "KSEA 061653Z 18008KT 10SM FEW035 08/03 A3012"
+ },
+ "destination": {
+  "icao_code": "KPDX",
+  "iata_code": "PDX",
+  "name": "PORTLAND INTL",
+  "pos_lat": "45.588700",
+  "pos_long": "-122.597500",
+  "elevation": "31",
+  "plan_rwy": "10R",
+  "metar": "KPDX 061653Z 12006KT 10SM BKN045 10/04 A3010"
+ },
+ "alternate": {
+  "icao_code": "KEUG",
+  "name": "EUGENE/MAHLON SWEET",
+  "pos_lat": "44.124600",
+  "pos_long": "-123.211900",
+  "elevation": "374"
+ },
+ "aircraft": {
+  "icaocode": "B738",
+  "name": "B737-800",
+  "reg": "N123FS"
+ },
+ "atc": {
+  "callsign": "ASA1234"
+ },
+ "times": {
+  "est_block": "3300",
+  "est_time_enroute": "2580",
+  "sched_out": "1796503600",
+  "sched_in": "1796506900"
+ },
+ "fuel": {
+  "plan_ramp": "14000",
+  "taxi": "500",
+  "enroute_burn": "5500",
+  "reserve": "4200",
+  "plan_landing": "8000"
+ },
+ "navlog": {
+  "fix": [
+   {
+    "ident": "TOC",
+    "name": "TOP OF CLIMB",
+    "type": "ltlg",
+    "pos_lat": "46.985343",
+    "pos_long": "-122.383008",
+    "altitude_feet": "9000",
+    "stage": "CLB",
+    "via_airway": "DCT",
+    "is_sid_star": "0"
+   },
+   {
+    "ident": "RIVRS",
+    "name": "RIVRS",
+    "type": "wpt",
+    "pos_lat": "46.621008",
+    "pos_long": "-122.440031",
+    "altitude_feet": "9000",
+    "stage": "CRZ",
+    "via_airway": "DCT",
+    "is_sid_star": "0"
+   },
+   {
+    "ident": "COWLZ",
+    "name": "COWLZ",
+    "type": "wpt",
+    "pos_lat": "46.289770",
+    "pos_long": "-122.491207",
+    "altitude_feet": "9000",
+    "stage": "CRZ",
+    "via_airway": "DCT",
+    "is_sid_star": "0"
+   },
+   {
+    "ident": "TOD",
+    "name": "TOP OF DESCENT",
+    "type": "ltlg",
+    "pos_lat": "45.991637",
+    "pos_long": "-122.536739",
+    "altitude_feet": "9000",
+    "stage": "CRZ",
+    "via_airway": "DCT",
+    "is_sid_star": "0"
+   },
+   {
+    "ident": "BTG",
+    "name": "BATTLE GROUND",
+    "type": "vor",
+    "pos_lat": "45.787473",
+    "pos_long": "-122.567636",
+    "altitude_feet": "3000",
+    "stage": "DSC",
+    "via_airway": "DCT",
+    "is_sid_star": "0"
+   },
+   {
+    "ident": "KPDX",
+    "name": "PORTLAND INTL",
+    "type": "apt",
+    "pos_lat": "45.588700",
+    "pos_long": "-122.597500",
+    "altitude_feet": "31",
+    "stage": "DSC",
+    "via_airway": "DCT",
+    "is_sid_star": "0"
+   }
+  ]
+ },
+ "files": {
+  "directory": "https://www.simbrief.com/ofp/flightplans/",
+  "pdf": {
+   "name": "PDF",
+   "link": "KSEAKPDX_PDF_1796500000.pdf"
+  }
+ },
+ "text": {
+  "plan_html": "<div><pre><b>ASA1234</b> KSEA-KPDX  B738\nRIVRS COWLZ BTG\n<script>alert(1)</script>BLOCK FUEL 14000</pre></div>"
+ }
+}

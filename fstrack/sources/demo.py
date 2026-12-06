@@ -40,6 +40,7 @@ class DemoSource(SimSource):
         self.phase = "parked"
         self.phase_t = 0.0
         self.engines = True
+        self.fuel = 7800.0  # kg
         self.last = None  # wall time of previous step
         self.touchdown_vs = -180.0
 
@@ -126,6 +127,8 @@ class DemoSource(SimSource):
                 self.last = time.time()
                 return
 
+        if self.engines:  # ~2.4 t/h airborne, ~0.6 t/h on the ground
+            self.fuel = max(0.0, self.fuel - (0.67 if p in ("climb", "cruise", "descent", "final") else 0.17) * dt)
         self.alt = max(self._ground_elev(), self.alt + self.vs * dt / 60.0)
         if self.gs > 0:
             self.lat, self.lon = destination(self.lat, self.lon, self.hdg, self.gs * dt / 3600.0)
@@ -166,6 +169,7 @@ class DemoSource(SimSource):
             on_ground=on_ground,
             paused=False,
             engines_running=self.engines,
+            fuel_kg=round(self.fuel, 1),
             aircraft="B738",
         )
 

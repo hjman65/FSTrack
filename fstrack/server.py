@@ -8,11 +8,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__
+from . import __version__, simbrief
+from .airports import AirportDB
 from .logbook import Logbook
+from .plan import PlanManager, Settings
 from .service import TrackerService
 from .updater import Updater
 
@@ -20,7 +22,22 @@ STATIC = Path(__file__).parent / "static"
 LIVE_INTERVAL_S = 0.25
 
 
-def create_app(service: TrackerService, logbook: Logbook, updater: Updater | None = None) -> FastAPI:
+# The OFP comes from SimBrief: show it, but never let it run scripts or load anything.
+OFP_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+
+
+def _ofp_page(html: str | None) -> HTMLResponse:
+    if not html:
+        raise HTTPException(404, "no OFP text for this plan")
+    page = ("<!DOCTYPE html><html><head><meta charset='utf-8'><style>body{background:#fff;color:#000;"
+            "font:13px/1.25 'Courier New',monospace;margin:16px}pre{white-space:pre-wrap}</style></head>"
+            f"<body>{html}</body></html>")
+    return HTMLResponse(page, headers={"Content-Security-Policy": OFP_CSP})
+
+
+def create_app(service: TrackerService, logbook: Logbook, updater: Updater | None = None,
+               plans: PlanManager | None = None, settings: Settings | None = None,
+               airports: AirportDB | None = None) -> FastAPI:
     updater = updater or Updater()
 
     @asynccontextmanager
@@ -59,6 +76,81 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
             raise HTTPException(409, str(exc)) from exc
         return updater.state()
 
+    # ------------------------------------------------------------ settings
+    @app.get("/api/settings")
+    def get_settings() -> dict:
+        if settings is None:
+            raise HTTPException(404, "settings unavailable")
+        return settings.get()
+
+    @app.put("/api/settings")
+    def put_settings(body: dict) -> dict:
+        if settings is None:
+            raise HTTPException(404, "settings unavailable")
+        return settings.update(body)
+
+    # ----------------------------------------------------------- SimBrief
+    def _plans() -> PlanManager:
+        if plans is None:
+            raise HTTPException(404, "flight plans unavailable")
+        return plans
+
+    @app.post("/api/simbrief/import")
+    async def simbrief_import() -> dict:
+        try:
+            return await asyncio.to_thread(_plans().import_latest)
+        except simbrief.SimBriefError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/plan")
+    def get_plan() -> dict:
+        plan, html = _plans().get()
+        if plan is None:
+            raise HTTPException(404, "no flight plan loaded")
+        return {**plan, "has_ofp": bool(html)}
+
+    @app.delete("/api/plan")
+    def clear_plan() -> dict:
+        _plans().clear()
+        return {"cleared": True}
+
+    @app.get("/api/plan/ofp")
+    def plan_ofp() -> HTMLResponse:
+        return _ofp_page(_plans().get()[1])
+
+    @app.get("/api/plans/{ofp_id}/ofp")
+    def saved_ofp(ofp_id: str) -> HTMLResponse:
+        return _ofp_page(logbook.get_plan(ofp_id)[1])
+
+    @app.get("/api/simbrief/dispatch")
+    def simbrief_dispatch() -> dict:
+        """Pre-filled SimBrief planner link: from where the aircraft is now."""
+        snap = service.snapshot()
+        t = snap["telemetry"]
+        origin = None
+        if t and airports:
+            a = airports.nearest(t["lat"], t["lon"])
+            origin = a.ident if a else None
+        aircraft = (t or {}).get("aircraft") or None
+        if aircraft and not (2 <= len(aircraft) <= 4 and aircraft.isalnum()):
+            aircraft = None  # an MSFS title such as "Cessna 172 Skyhawk" isn't an ICAO type code
+        return {"url": simbrief.dispatch_url(origin, aircraft)}
+
+    # ------------------------------------------------------------ airports
+    @app.get("/api/airports/{code}")
+    def airport(code: str) -> dict:
+        a = airports.get(code) if airports else None
+        if a is None:
+            raise HTTPException(404, "airport not found")
+        return a.to_dict(full=True)
+
+    @app.get("/api/runways")
+    def runways(south: float, west: float, north: float, east: float) -> list[dict]:
+        if not airports:
+            return []
+        return [r.to_dict() for r in airports.runways_in(south, west, north, east)]
+
+    # ------------------------------------------------------------- logbook
     @app.get("/api/flights")
     def flights() -> list[dict]:
         return logbook.list_flights()

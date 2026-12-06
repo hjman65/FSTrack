@@ -17,6 +17,7 @@ import uvicorn
 from . import __version__
 from .airports import AirportDB
 from .logbook import Logbook
+from .plan import PlanManager, Settings
 from .server import create_app
 from .service import TrackerService
 from .sources import make_sources, msfs
@@ -66,14 +67,17 @@ def main(argv: list[str] | None = None) -> None:
     logbook = Logbook(args.data_dir / "logbook.db")
     airports = AirportDB(args.data_dir / "airports.csv")
     airports.load_async()
-    service = TrackerService(make_sources(args.sim, args.xplane_host, args.xplane_port, args.demo_speed), FlightTracker(logbook, airports))
+    settings = Settings(args.data_dir / "settings.json")
+    plans = PlanManager(args.data_dir, settings)
+    sources = make_sources(args.sim, args.xplane_host, args.xplane_port, args.demo_speed)
+    service = TrackerService(sources, FlightTracker(logbook, airports, plans), plans)
     # Restart with the same options after a self-update.
     updater = Updater(restart_args=[a for a in argv if a != "--after-update"])
     if updater.frozen:
         threading.Thread(target=cleanup_after_update, daemon=True).start()
     if not args.no_update_check:
         updater.start_background_checks()
-    app = create_app(service, logbook, updater)
+    app = create_app(service, logbook, updater, plans, settings, airports)
 
     url = f"http://{'localhost' if args.host in ('127.0.0.1', '0.0.0.0') else args.host}:{args.port}/"
     log = logging.getLogger("fstrack")

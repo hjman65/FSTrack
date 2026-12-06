@@ -32,7 +32,10 @@ DATAREFS: list[tuple[str, str]] = [
     ("on_ground", "sim/flightmodel/failures/onground_any"),
     ("paused", "sim/time/paused"),
     ("eng_running", "sim/flightmodel/engine/ENGN_running[0]"),
+    ("fuel_kg", "sim/flightmodel/weight/m_fuel_total"),
 ] + [(f"icao{i}", f"sim/aircraft/view/acf_ICAO[{i}]") for i in range(ICAO_BYTES)]
+
+REQUIRED = [k for k, _ in DATAREFS if not k.startswith("icao") and k != "fuel_kg"]
 
 
 def encode_rref_request(freq_hz: int, index: int, dataref: str) -> bytes:
@@ -71,6 +74,7 @@ def values_to_telemetry(v: dict[str, float], now: float) -> Telemetry:
         on_ground=v["on_ground"] >= 0.5,
         paused=v["paused"] >= 0.5,
         engines_running=v["eng_running"] >= 0.5,
+        fuel_kg=v.get("fuel_kg"),
         aircraft=icao,
     )
 
@@ -138,7 +142,7 @@ class XPlaneSource(SimSource):
             raise ConnectionError("X-Plane stopped sending data")
         else:
             return None
-        if not all(k in self.values for k, _ in DATAREFS[:13]):
+        if not all(k in self.values for k in REQUIRED):
             return None
         return values_to_telemetry(self.values, now)
 
