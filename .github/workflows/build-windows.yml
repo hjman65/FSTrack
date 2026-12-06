@@ -1,0 +1,65 @@
+name: Build Windows exe
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # needed to attach the exe to a GitHub Release on tags
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" pyinstaller
+
+      - name: Test
+        run: pytest -q
+
+      - name: Build FSTrack.exe
+        run: pyinstaller --noconfirm --clean packaging/fstrack.spec
+
+      - name: Smoke test the exe
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\FSTrack.exe -ArgumentList "--sim demo --no-browser --data-dir smoke-data" `
+               -RedirectStandardError smoke.log -RedirectStandardOutput smoke.out -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+            Start-Sleep -Seconds 1
+            try {
+              $s = Invoke-RestMethod http://127.0.0.1:8787/api/status
+              $page = Invoke-WebRequest http://127.0.0.1:8787/ -UseBasicParsing
+              $js = Invoke-WebRequest http://127.0.0.1:8787/static/app.js -UseBasicParsing
+              $ok = $s.connected -and $page.Content.Contains("FSTrack") -and $js.StatusCode -eq 200
+            } catch {}
+          }
+          Stop-Process -Id $p.Id -Force
+          Get-Content smoke.log
+          if (-not $ok) { throw "FSTrack.exe did not serve the map" }
+          if (-not (Select-String -Path smoke.log -Pattern "MSFS support: available" -Quiet)) {
+            throw "SimConnect was not bundled into FSTrack.exe"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FSTrack-windows
+          path: dist/FSTrack.exe
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/FSTrack.exe

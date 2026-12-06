@@ -25,7 +25,16 @@ your aircraft, its trail and live instruments. It also records each flight in yo
   (a teleport) ends the current flight. A taxi that never takes off is thrown away. A flight that ends
   in the air, for example when the sim crashes or you quit mid-flight, is saved as *incomplete*.
 
-## Quick start (Windows)
+## Download (Windows)
+
+Download **FSTrack.exe** from the [Releases page](https://github.com/hjman65/FSTrack/releases) and
+double-click it. You don't need to install Python. A console window shows the status, and your
+browser opens the map. Close the console window to stop FSTrack.
+
+Windows SmartScreen may warn about an unrecognised app, because the exe isn't code-signed.
+Click **More info → Run anyway**.
+
+## Run from source (Windows)
 
 1. Install [Python 3.10+](https://www.python.org/downloads/) and tick **"Add python.exe to PATH"**.
 2. In this folder, run:
@@ -77,6 +86,10 @@ fstrack [--sim auto|msfs|xplane|demo] [--port 8787] [--host 127.0.0.1]
 pip install -e ".[dev]"
 pytest
 ```
+
+To build the exe yourself on Windows, run `pip install pyinstaller` and then
+`pyinstaller packaging/fstrack.spec`. The result is `dist\FSTrack.exe`. GitHub Actions builds and
+smoke-tests it on every push to `main`. Pushing a `v*` tag attaches the exe to a GitHub Release.
 
 The code is laid out like this:
 

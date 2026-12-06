@@ -75,7 +75,7 @@ map.on("dragstart", () => { if (view === "live" && follow) { follow = false; $("
 // -------------------------------------------------------------- live data
 let lastEventSeq = null;
 function connect() {
-  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/live`);
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${location.pathname.replace(/[^/]*$/, "")}ws/live`);
   ws.onmessage = (m) => render(JSON.parse(m.data));
   ws.onclose = () => {
     setConn("off", "FSTrack offline");
@@ -129,7 +129,7 @@ function updatePlane(t, f) {
     trailFlightId = f.flight_id;
     trail.setLatLngs([]);
     if (f.flight_id) {
-      fetch(`/api/flights/${f.flight_id}`).then((r) => r.ok && r.json()).then((d) => {
+      fetch(`api/flights/${f.flight_id}`).then((r) => r.ok && r.json()).then((d) => {
         if (d && trailFlightId === d.id) trail.setLatLngs(d.track.map((p) => [p[1], p[2]]).concat(trail.getLatLngs()));
       });
     }
@@ -170,7 +170,7 @@ function onEvent(ev) {
 // ---------------------------------------------------------------- logbook
 let selected = null;
 async function loadLogbook() {
-  const flights = await (await fetch("/api/flights")).json();
+  const flights = await (await fetch("api/flights")).json();
   const done = flights.filter((f) => f.status !== "active");
   const hours = done.reduce((a, f) => a + Math.max(0, ((f.block_on || f.landing || 0) - (f.block_off || f.takeoff || 0))), 0) / 3600;
   const nm = done.reduce((a, f) => a + (f.distance_nm || 0), 0);
@@ -195,7 +195,7 @@ const simName = (s) => ({ msfs: "MSFS", xplane: "X-Plane", demo: "Demo" })[s] ||
 async function showFlight(id) {
   selected = id;
   document.querySelectorAll(".flight").forEach((el) => el.classList.toggle("sel", +el.dataset.id === id));
-  const f = await (await fetch(`/api/flights/${id}`)).json();
+  const f = await (await fetch(`api/flights/${id}`)).json();
   logLayer.clearLayers();
   const pts = f.track.map((p) => [p[1], p[2]]);
   if (pts.length) {
@@ -230,14 +230,14 @@ async function showFlight(id) {
     ${profileSvg(f.track)}
     ${f.notes ? `<p class="muted">${esc(f.notes)}</p>` : ""}
     <div class="actions">
-      <a class="btn" href="/api/flights/${f.id}/geojson">Export GeoJSON</a>
+      <a class="btn" href="api/flights/${f.id}/geojson">Export GeoJSON</a>
       <button class="btn danger" id="del-flight">Delete</button>
     </div>`;
   d.classList.remove("hidden");
   $("close-detail").onclick = () => { d.classList.add("hidden"); logLayer.clearLayers(); selected = null; loadLogbook(); };
   $("del-flight").onclick = async () => {
     if (!confirm("Delete this flight from the logbook?")) return;
-    const r = await fetch(`/api/flights/${f.id}`, { method: "DELETE" });
+    const r = await fetch(`api/flights/${f.id}`, { method: "DELETE" });
     if (!r.ok) { alert((await r.json()).detail || "Delete failed"); return; }
     d.classList.add("hidden"); logLayer.clearLayers(); selected = null; loadLogbook();
   };

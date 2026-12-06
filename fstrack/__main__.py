@@ -16,7 +16,7 @@ from .airports import AirportDB
 from .logbook import Logbook
 from .server import create_app
 from .service import TrackerService
-from .sources import make_sources
+from .sources import make_sources, msfs
 from .tracker import FlightTracker
 
 
@@ -51,7 +51,9 @@ def main(argv: list[str] | None = None) -> None:
     app = create_app(service, logbook)
 
     url = f"http://{'localhost' if args.host in ('127.0.0.1', '0.0.0.0') else args.host}:{args.port}/"
-    logging.getLogger("fstrack").info("FSTrack %s: data in %s, map at %s", __version__, args.data_dir, url)
+    log = logging.getLogger("fstrack")
+    log.info("FSTrack %s: data in %s, map at %s", __version__, args.data_dir, url)
+    log.info("MSFS support: %s", "available" if msfs.AVAILABLE else "unavailable (SimConnect needs Windows)")
     if not args.no_browser:
         threading.Timer(1.5, webbrowser.open, args=(url,)).start()
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
