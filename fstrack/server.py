@@ -13,10 +13,12 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__, simbrief
 from .airports import AirportDB
+from .diagrams import DiagramError, DiagramStore
 from .logbook import Logbook
 from .plan import PlanManager, Settings
 from .service import TrackerService
 from .updater import Updater
+from .weather import Weather, WeatherError
 
 STATIC = Path(__file__).parent / "static"
 LIVE_INTERVAL_S = 0.25
@@ -37,8 +39,10 @@ def _ofp_page(html: str | None) -> HTMLResponse:
 
 def create_app(service: TrackerService, logbook: Logbook, updater: Updater | None = None,
                plans: PlanManager | None = None, settings: Settings | None = None,
-               airports: AirportDB | None = None) -> FastAPI:
+               airports: AirportDB | None = None, weather: Weather | None = None,
+               diagrams: DiagramStore | None = None) -> FastAPI:
     updater = updater or Updater()
+    weather = weather or Weather()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -149,6 +153,41 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
         if not airports:
             return []
         return [r.to_dict() for r in airports.runways_in(south, west, north, east)]
+
+    # ------------------------------------------------------------- weather
+    async def _wx(fn, *args):
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except WeatherError as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    @app.get("/api/wx/radar")
+    async def wx_radar() -> dict:
+        return await _wx(weather.radar)
+
+    @app.get("/api/wx/metars")
+    async def wx_metars(south: float, west: float, north: float, east: float) -> list[dict]:
+        return await _wx(weather.metars, south, west, north, east)
+
+    @app.get("/api/wx/sigmets")
+    async def wx_sigmets() -> dict:
+        return await _wx(weather.sigmets)
+
+    # ------------------------------------------------------------ diagrams
+    @app.get("/api/diagrams")
+    def diagrams_in(south: float, west: float, north: float, east: float) -> list[dict]:
+        if not airports:
+            return []
+        return [{"ident": a.ident, "lat": a.lat, "lon": a.lon} for a in airports.airports_in(south, west, north, east)]
+
+    @app.get("/api/airports/{code}/diagram")
+    async def airport_diagram(code: str) -> dict:
+        if diagrams is None:
+            raise HTTPException(404, "airport diagrams unavailable")
+        try:
+            return await asyncio.to_thread(diagrams.get, code)
+        except DiagramError as exc:
+            raise HTTPException(503 if "unavailable" in str(exc) else 404, str(exc)) from exc
 
     # ------------------------------------------------------------- logbook
     @app.get("/api/flights")

@@ -27,20 +27,50 @@ const PHASE_LABEL = { idle: "No flight", taxi_out: "Taxi out", airborne: "Airbor
 // -------------------------------------------------------------------- map
 const map = L.map("map", { zoomControl: false, worldCopyJump: true }).setView([30, -40], 3);
 L.control.zoom({ position: "topright" }).addTo(map);
+// All base maps are free and need no API key. "Dark" is the standard OpenStreetMap map
+// with a colour-inverting filter (see .tiles-dark in style.css).
+const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
 const baseLayers = {
-  Dark: L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
-    maxZoom: 19, subdomains: "abcd",
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/">CARTO</a>',
+  Dark: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19, className: "tiles-dark", attribution: OSM_ATTR,
   }),
-  Streets: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  Streets: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: OSM_ATTR }),
+  Terrain: L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19, maxNativeZoom: 17, subdomains: "abc",
+    attribution: `${OSM_ATTR}, SRTM | Style &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)`,
   }),
   Satellite: L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
     maxZoom: 19, attribution: "Tiles &copy; Esri",
   }),
 };
-baseLayers.Dark.addTo(map);
-L.control.layers(baseLayers, null, { position: "topright" }).addTo(map);
+const savedBase = localStorage.getItem("fstrack.base");
+(baseLayers[savedBase] || baseLayers.Dark).addTo(map);
+const layersControl = L.control.layers(baseLayers, null, { position: "topright" }).addTo(map);
+map.on("baselayerchange", (e) => localStorage.setItem("fstrack.base", e.name));
+
+// Overlays remember whether they were switched on.
+const OVERLAYS_KEY = "fstrack.overlays";
+const overlayState = JSON.parse(localStorage.getItem(OVERLAYS_KEY) || "{}");
+function addOverlay(layer, name, defaultOn) {
+  layersControl.addOverlay(layer, name);
+  if (overlayState[name] ?? defaultOn) layer.addTo(map);
+}
+// Run fn at most every `ms` after the map moves. (Not a debounce: follow mode pans the map
+// several times a second, and a debounce would never fire during a flight.)
+function onMapMoved(fn, ms) {
+  let pending = false;
+  map.on("moveend zoomend", () => {
+    if (pending) return;
+    pending = true;
+    setTimeout(() => { pending = false; fn(); }, ms);
+  });
+}
+
+map.on("overlayadd overlayremove", (e) => {
+  if (!e.name) return;  // restored from a previous session, not a user click
+  overlayState[e.name] = e.type === "overlayadd";
+  localStorage.setItem(OVERLAYS_KEY, JSON.stringify(overlayState));
+});
 
 const PLANE_SVG = `<svg class="plane" viewBox="0 0 24 24" width="34" height="34"><path fill="#38bdf8" stroke="#0b1220" stroke-width=".8"
   d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>`;
@@ -549,8 +579,9 @@ function planVsActual(f, plan) {
 }
 
 // ----------------------------------------------------------------- runways
-const runwayLayer = L.layerGroup().addTo(map);
-let runwayData = [], runwayBox = null, runwayTimer = null;
+const runwayLayer = L.layerGroup();
+addOverlay(runwayLayer, "Runways", true);
+let runwayData = [], runwayBox = null;
 const RUNWAY_MIN_ZOOM = 11;
 
 function plannedRunway(r) {
@@ -569,7 +600,7 @@ function drawRunways() {
     const planned = plannedRunway(r);
     const widthPx = Math.max(3, ((r.width_ft || 100) * 0.3048) / metersPerPx);
     L.polyline([[r.le_lat, r.le_lon], [r.he_lat, r.he_lon]], {
-      color: planned ? "#f0abfc" : "#94a3b8", weight: widthPx, opacity: 0.8, lineCap: "butt",
+      color: planned ? "#f0abfc" : "#94a3b8", weight: widthPx, opacity: 0.9, lineCap: "butt",
     }).bindTooltip(`${esc(r.airport)} ${esc(r.le)}/${esc(r.he)} · ${fmtInt(r.length_ft)} ft · ${esc(r.surface)}`)
       .addTo(runwayLayer);
     if (z >= 13) {
@@ -582,6 +613,7 @@ function drawRunways() {
 }
 
 async function refreshRunways() {
+  if (!map.hasLayer(runwayLayer)) return;
   if (map.getZoom() < RUNWAY_MIN_ZOOM) { runwayData = []; runwayBox = null; drawRunways(); return; }
   const visible = map.getBounds();
   if (!runwayBox || !runwayBox.contains(visible)) {
@@ -596,7 +628,7 @@ async function refreshRunways() {
   }
   drawRunways();
 }
-map.on("moveend zoomend", () => { clearTimeout(runwayTimer); runwayTimer = setTimeout(refreshRunways, 300); });
+onMapMoved(refreshRunways, 500);
 
 // --------------------------------------------------------------- OFP modal
 function openOfp(url) {
@@ -610,6 +642,290 @@ function closeOfp() {
 $("ofp-close").addEventListener("click", closeOfp);
 $("ofp-modal").addEventListener("click", (e) => { if (e.target === $("ofp-modal")) closeOfp(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeOfp(); });
+
+// ------------------------------------------------------------ map status
+const metersPerPx = () => (156543.03 * Math.cos((map.getCenter().lat * Math.PI) / 180)) / 2 ** map.getZoom();
+const mapStatus = new Map();  // key -> message; shown bottom-left
+function setMapStatus(key, msg) {
+  if (msg) mapStatus.set(key, msg); else mapStatus.delete(key);
+  $("map-status").textContent = [...mapStatus.values()].join(" · ");
+  $("map-status").classList.toggle("hidden", !mapStatus.size);
+}
+
+// ---------------------------------------------------------------- weather
+const radarGroup = L.layerGroup();
+const metarLayer = L.layerGroup();
+const sigmetLayer = L.layerGroup();
+const wxRenderer = L.canvas({ padding: 0.3 });
+let radarTime = null, radarTimer = null, sigmetTimer = null, metarTimer = null;
+const FLT_CAT = { VFR: "#22c55e", MVFR: "#3b82f6", IFR: "#ef4444", LIFR: "#d946ef" };
+const HAZARD_COLOR = { TURB: "#f97316", ICE: "#22d3ee", CONVECTIVE: "#ef4444", TS: "#ef4444", VA: "#a8a29e",
+  "IFR": "#a78bfa", "MTN OBSCN": "#a78bfa", TC: "#ef4444", MTW: "#f97316" };
+
+async function refreshRadar() {
+  if (!map.hasLayer(radarGroup)) return;
+  try {
+    const r = await fetch("api/wx/radar");
+    if (!r.ok) throw new Error();
+    const d = await r.json();
+    const frame = d.frames[d.frames.length - 1];
+    radarGroup.clearLayers();
+    // Free radar tiles stop at zoom 7; Leaflet scales them up beyond that.
+    L.tileLayer(`${d.host}${frame.path}/256/{z}/{x}/{y}/2/1_1.png`, {
+      opacity: 0.65, maxNativeZoom: d.max_zoom, maxZoom: 19, zIndex: 5,
+      attribution: 'Radar &copy; <a href="https://www.rainviewer.com">RainViewer</a>',
+    }).addTo(radarGroup);
+    radarTime = frame.time;
+    setMapStatus("radar", null);
+  } catch {
+    setMapStatus("radar", "Weather radar unavailable");
+  }
+  renderLegend();
+}
+
+function windText(m) {
+  if (m.wspd == null) return "";
+  if (!m.wspd) return "calm";
+  const dir = typeof m.wdir === "number" ? String(m.wdir).padStart(3, "0") : "VRB";
+  return `${dir}° ${m.wspd}${m.wgst ? "G" + m.wgst : ""} kt`;
+}
+
+async function refreshMetars() {
+  if (!map.hasLayer(metarLayer)) return;
+  if (map.getZoom() < 5) {
+    metarLayer.clearLayers();
+    setMapStatus("metar", "Zoom in to see METARs");
+    return;
+  }
+  const b = map.getBounds();
+  const q = new URLSearchParams({ south: Math.max(-90, b.getSouth()), west: b.getWest(), north: Math.min(90, b.getNorth()), east: b.getEast() });
+  try {
+    const r = await fetch(`api/wx/metars?${q}`);
+    if (!r.ok) throw new Error((await r.json()).detail);
+    const rows = await r.json();
+    metarLayer.clearLayers();
+    for (const m of rows) {
+      const color = FLT_CAT[m.fltCat] || "#94a3b8";
+      L.circleMarker([m.lat, m.lon], { renderer: wxRenderer, radius: 5, color: "#0b1220", weight: 1, fillColor: color, fillOpacity: 0.95 })
+        .bindTooltip(`<b>${esc(m.icaoId)}</b> <span style="color:${color}">${esc(m.fltCat || "")}</span>
+          ${m.name ? `<br><small>${esc(m.name)}</small>` : ""}<br><span class="mono">${esc(m.rawOb)}</span>
+          ${windText(m) ? `<br>Wind ${esc(windText(m))}` : ""}`, { className: "metar-tip" })
+        .addTo(metarLayer);
+    }
+    setMapStatus("metar", null);
+  } catch (e) {
+    setMapStatus("metar", e.message || "METARs unavailable");
+  }
+}
+
+async function refreshSigmets() {
+  if (!map.hasLayer(sigmetLayer)) return;
+  try {
+    const r = await fetch("api/wx/sigmets");
+    if (!r.ok) throw new Error();
+    const fc = await r.json();
+    sigmetLayer.clearLayers();
+    L.geoJSON(fc, {
+      style: (f) => {
+        const c = HAZARD_COLOR[f.properties.hazard] || "#facc15";
+        return { color: c, weight: 1.5, fillColor: c, fillOpacity: 0.12, dashArray: f.properties.type === "AIRMET" ? "4 4" : null };
+      },
+      onEachFeature: (f, layer) => {
+        const p = f.properties;
+        const alt = p.base_ft != null || p.top_ft != null ? `${p.base_ft ? fmtInt(p.base_ft) : "SFC"}–${p.top_ft ? fmtInt(p.top_ft) : "?"} ft` : "";
+        layer.bindPopup(`<b>${esc(p.type)} ${esc(p.hazard)}</b> ${esc(p.qualifier)}<br><small>${esc(p.fir)} ${alt}<br>
+          Valid ${esc((p.from || "").slice(11, 16))}–${esc((p.to || "").slice(11, 16))}Z</small>
+          <pre class="sigmet-raw">${esc(p.raw)}</pre>`, { maxWidth: 420 });
+      },
+    }).addTo(sigmetLayer);
+    setMapStatus("sigmet", null);
+  } catch {
+    setMapStatus("sigmet", "SIGMETs unavailable");
+  }
+}
+
+function renderLegend() {
+  const parts = [];
+  if (map.hasLayer(radarGroup) && radarTime) parts.push(`<div>Radar ${fmtTime(radarTime)}</div>`);
+  if (map.hasLayer(metarLayer)) {
+    parts.push(`<div class="cats">${Object.entries(FLT_CAT).map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join("")}</div>`);
+  }
+  $("wx-legend").innerHTML = parts.join("");
+  $("wx-legend").classList.toggle("hidden", !parts.length);
+}
+
+addOverlay(radarGroup, "Weather radar", false);
+addOverlay(metarLayer, "METARs (flight category)", false);
+addOverlay(sigmetLayer, "SIGMETs / AIRMETs", false);
+
+onMapMoved(refreshMetars, 1500);
+map.on("overlayadd overlayremove", (e) => {
+  const on = e.type === "overlayadd";
+  if (e.layer === radarGroup) {
+    clearInterval(radarTimer);
+    if (on) { refreshRadar(); radarTimer = setInterval(refreshRadar, 5 * 60e3); } else setMapStatus("radar", null);
+  } else if (e.layer === metarLayer) {
+    clearInterval(metarTimer);
+    if (on) { refreshMetars(); metarTimer = setInterval(refreshMetars, 5 * 60e3); } else setMapStatus("metar", null);
+  } else if (e.layer === sigmetLayer) {
+    clearInterval(sigmetTimer);
+    if (on) { refreshSigmets(); sigmetTimer = setInterval(refreshSigmets, 10 * 60e3); } else setMapStatus("sigmet", null);
+  } else if (e.layer === runwayLayer && on) {
+    refreshRunways();
+  } else if (e.layer === diagramLayer) {
+    if (on) refreshDiagrams(); else setMapStatus("diagram", null);
+  }
+  renderLegend();
+});
+
+// -------------------------------------------------------- airport diagrams
+map.createPane("diagram").style.zIndex = 350;  // under the route, runways and markers
+const diagramRenderer = L.canvas({ pane: "diagram", padding: 0.3 });
+const diagramLayer = L.layerGroup();
+const diagrams = new Map();  // ident -> "loading" | "failed" | built layers
+const DIAGRAM_MIN_ZOOM = 13;
+
+function lineMidpoint(coords) {
+  const pts = coords.map(([lon, lat]) => L.latLng(lat, lon));
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += pts[i - 1].distanceTo(pts[i]);
+  let walked = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const d = pts[i - 1].distanceTo(pts[i]);
+    if (walked + d >= total / 2) {
+      const t = d ? (total / 2 - walked) / d : 0;
+      return L.latLng(pts[i - 1].lat + t * (pts[i].lat - pts[i - 1].lat), pts[i - 1].lng + t * (pts[i].lng - pts[i - 1].lng));
+    }
+    walked += d;
+  }
+  return pts[0];
+}
+
+function label(latlng, text, cls) {
+  return L.marker(latlng, { interactive: false, keyboard: false,
+    icon: L.divIcon({ className: "diag-label", html: `<span class="${cls}">${esc(text)}</span>`, iconSize: null }) });
+}
+
+function buildDiagram(gj) {
+  const feats = gj.features;
+  const of = (pred) => ({ type: "FeatureCollection", features: feats.filter(pred) });
+  const isLine = (f) => f.geometry.type === "LineString";
+  const kind = (...k) => (f) => k.includes(f.properties.kind);
+
+  const surfaces = L.geoJSON(of((f) => !isLine(f) && f.geometry.type !== "Point"), {
+    renderer: diagramRenderer, interactive: false,
+    style: (f) => (f.properties.kind === "apron"
+      ? { stroke: false, fillColor: "#475569", fillOpacity: 0.45 }
+      : { color: "#94a3b8", weight: 1, fillColor: "#64748b", fillOpacity: 0.65 }),
+  });
+  const pavement = L.geoJSON(of((f) => isLine(f) && kind("taxiway", "taxilane")(f)), { renderer: diagramRenderer, interactive: false });
+  const centerlines = L.geoJSON(of((f) => isLine(f) && kind("taxiway", "taxilane", "parking_position")(f)), { renderer: diagramRenderer, interactive: false });
+  const holds = L.geoJSON(of(kind("holding_position")), {
+    renderer: diagramRenderer, interactive: false,
+    style: { color: "#ef4444", weight: 3 },
+    pointToLayer: (f, ll) => L.circleMarker(ll, { renderer: diagramRenderer, radius: 1.8, color: "#ef4444", weight: 1, fillOpacity: 0.9 }),
+  });
+  const stands = L.geoJSON(of((f) => f.geometry.type === "Point" && kind("gate", "parking_position", "helipad")(f)), {
+    pointToLayer: (f, ll) => L.circleMarker(ll, {
+      renderer: diagramRenderer, radius: 3, weight: 1, color: "#0b1220", fillOpacity: 1,
+      fillColor: f.properties.kind === "gate" ? "#38bdf8" : "#a78bfa",
+    }).bindTooltip(esc(f.properties.ref || f.properties.name || f.properties.kind)),
+  });
+
+  // Labels: one taxiway sign per name per ~300 m; gate/stand numbers without duplicates.
+  const twyLabels = L.layerGroup(), standLabels = L.layerGroup(), termLabels = L.layerGroup();
+  const placed = [];
+  for (const f of feats) {
+    const p = f.properties;
+    if (isLine(f) && kind("taxiway", "taxilane")(f) && p.ref) {
+      const at = lineMidpoint(f.geometry.coordinates);
+      if (placed.some(([t, ll]) => t === p.ref && ll.distanceTo(at) < 300)) continue;
+      placed.push([p.ref, at]);
+      label(at, p.ref, "twy-sign").addTo(twyLabels);
+    }
+  }
+  const standText = [];
+  for (const f of feats.filter((x) => x.geometry.type === "Point")) {
+    const p = f.properties;
+    const text = p.ref || p.name;
+    if (!text || !kind("gate", "parking_position")(f)) continue;
+    const at = L.latLng(f.geometry.coordinates[1], f.geometry.coordinates[0]);
+    if (standText.some(([t, ll]) => t === text && ll.distanceTo(at) < 80)) continue;
+    standText.push([text, at]);
+    label(at, text, p.kind === "gate" ? "gate-label" : "stand-label").addTo(standLabels);
+  }
+  for (const f of feats) {
+    if (f.properties.kind === "terminal" && f.properties.name) {
+      const center = L.geoJSON(f).getBounds().getCenter();
+      label(center, f.properties.name, "term-label").addTo(termLabels);
+    }
+  }
+  return { surfaces, pavement, centerlines, holds, stands, twyLabels, standLabels, termLabels };
+}
+
+function styleDiagram(d) {
+  const mpp = metersPerPx();
+  d.pavement.setStyle((f) => ({
+    color: "#334155", opacity: 0.9, lineCap: "round", lineJoin: "round",
+    weight: Math.max(3, (f.properties.width || (f.properties.kind === "taxilane" ? 12 : 23)) / mpp),
+  }));
+  d.centerlines.setStyle((f) => ({
+    color: "#facc15", opacity: f.properties.kind === "parking_position" ? 0.6 : 0.95,
+    weight: f.properties.kind === "taxiway" ? 1.5 : 1, dashArray: f.properties.kind === "parking_position" ? "3 3" : null,
+  }));
+}
+
+function showDiagrams(idents) {
+  diagramLayer.clearLayers();
+  const z = map.getZoom();
+  for (const id of idents) {
+    const d = diagrams.get(id);
+    if (!d || typeof d === "string") continue;
+    styleDiagram(d);
+    for (const l of [d.surfaces, d.pavement, d.centerlines]) diagramLayer.addLayer(l);
+    if (z >= 15) diagramLayer.addLayer(d.holds).addLayer(d.stands).addLayer(d.twyLabels);
+    if (z >= 16) diagramLayer.addLayer(d.standLabels).addLayer(d.termLabels);
+  }
+}
+
+async function refreshDiagrams() {
+  if (!map.hasLayer(diagramLayer) || map.getZoom() < DIAGRAM_MIN_ZOOM) {
+    diagramLayer.clearLayers();
+    setMapStatus("diagram", null);
+    return;
+  }
+  const b = map.getBounds().pad(0.3);
+  const q = new URLSearchParams({ south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() });
+  let near = [];
+  try { near = await (await fetch(`api/diagrams?${q}`)).json(); } catch { return; }
+  const idents = near.map((a) => a.ident);
+  showDiagrams(idents);
+  for (const id of idents) {
+    if (diagrams.has(id)) continue;
+    diagrams.set(id, "loading");
+    setMapStatus("diagram", `Loading ${id} airport diagram from OpenStreetMap (the first time can take up to a minute)…`);
+    fetch(`api/airports/${encodeURIComponent(id)}/diagram`)
+      .then(async (r) => {
+        if (!r.ok) throw new Error((await r.json()).detail);
+        diagrams.set(id, buildDiagram(await r.json()));
+        setMapStatus("diagram", null);
+      })
+      .catch((e) => {
+        diagrams.set(id, "failed");
+        setTimeout(() => diagrams.delete(id), 3 * 60e3);  // allow a retry later
+        setMapStatus("diagram", `${id} diagram unavailable`);
+        setTimeout(() => setMapStatus("diagram", null), 5000);
+      })
+      .finally(() => refreshDiagrams());
+  }
+}
+addOverlay(diagramLayer, "Airport diagrams", true);
+onMapMoved(refreshDiagrams, 500);
+
+// Overlays switched on in a previous session were added before their handlers existed: start them now.
+for (const layer of [radarGroup, metarLayer, sigmetLayer]) {
+  if (map.hasLayer(layer)) map.fire("overlayadd", { layer, name: "" });
+}
 
 loadSettings();
 connect();

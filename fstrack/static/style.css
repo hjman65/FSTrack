@@ -162,3 +162,25 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .wpt-label::before { display: none; }
 .rwy-label { color: #e2e8f0; font: 700 11px var(--mono); text-shadow: 0 0 3px #000, 0 0 3px #000; white-space: nowrap; }
 .hide-wpt .wpt-label { display: none; }
+
+/* Dark base map: standard OpenStreetMap tiles, colour-inverted (no API key needed). */
+.tiles-dark { filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.9) saturate(0.6); }
+
+.legend { left: auto; right: 12px; bottom: 28px; padding: 6px 10px; font-size: 12px; display: grid; gap: 4px; }
+.legend .cats { display: flex; gap: 10px; }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+.mapstatus { position: absolute; z-index: 600; left: 12px; bottom: 28px; padding: 4px 10px; border-radius: 6px;
+  background: var(--panel); border: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.metar-tip { max-width: 360px; white-space: normal; }
+.sigmet-raw { white-space: pre-wrap; font-size: 11px; max-height: 200px; overflow: auto; margin: 6px 0 0; }
+
+/* Airport diagram labels (Leaflet positions .diag-label; the inner span is styled and centred) */
+.diag-label { width: 0; height: 0; overflow: visible; }
+.diag-label span { position: absolute; }
+.twy-sign { background: #111; color: #facc15; border: 1.5px solid #facc15; border-radius: 2px; padding: 0 3px;
+  font: 700 11px/14px var(--mono); white-space: nowrap; transform: translate(-50%, -50%); }
+.gate-label, .stand-label { font: 700 10px var(--mono); white-space: nowrap; transform: translate(6px, -50%);
+  text-shadow: 0 0 3px #000, 0 0 3px #000, 0 0 2px #000; }
+.gate-label { color: #7dd3fc; } .stand-label { color: #c4b5fd; }
+.term-label { color: #e2e8f0; font: 600 12px system-ui, sans-serif; white-space: nowrap; transform: translate(-50%, -50%);
+  text-shadow: 0 0 3px #000, 0 0 3px #000; }

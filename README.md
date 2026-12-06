@@ -25,6 +25,46 @@ your aircraft, its trail and live instruments. It also records each flight in yo
   (a teleport) ends the current flight. A taxi that never takes off is thrown away. A flight that ends
   in the air, for example when the sim crashes or you quit mid-flight, is saved as *incomplete*.
 
+## Map, weather and airport diagrams
+
+Everything on the map is free and needs no API key or account. Use the layers button (top right)
+to switch maps and overlays on and off. FSTrack remembers your choices.
+
+**Base maps**
+
+| Map       | Source                                                                |
+|-----------|-----------------------------------------------------------------------|
+| Dark      | OpenStreetMap, with colours inverted                                  |
+| Streets   | OpenStreetMap                                                         |
+| Terrain   | OpenTopoMap                                                           |
+| Satellite | Esri World Imagery                                                    |
+
+**Live weather overlays**
+
+- **Weather radar** from [RainViewer](https://www.rainviewer.com), updated every 5 minutes. Free
+  radar images stop at zoom level 7, so radar looks blurrier when you zoom in further.
+- **METARs**, with stations coloured by flight category: VFR, MVFR, IFR or LIFR. Hover over a
+  station to read the full report. Data comes from NOAA's
+  [aviationweather.gov](https://aviationweather.gov).
+- **SIGMETs and AIRMETs**: US and international, drawn as areas on the map. Click one for the full
+  text.
+
+**Airport diagrams**
+
+When you zoom in on an airport (zoom 13 and closer), FSTrack draws its diagram from
+[OpenStreetMap](https://www.openstreetmap.org):
+
+- aprons and terminals
+- taxiways, with sign-style taxiway names
+- hold-short lines
+- gate and stand numbers, from zoom 16
+
+The first time you view an airport, its diagram can take up to a minute to download from
+OpenStreetMap's servers. After that it's cached for 30 days.
+
+How much detail you see depends on how well that airport is mapped in OpenStreetMap. Big airports
+are usually very detailed.
+
 ## SimBrief
 
 1. Open **Settings** and enter your SimBrief username or Pilot ID. You can find the Pilot ID on

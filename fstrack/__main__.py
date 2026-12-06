@@ -16,6 +16,7 @@ import uvicorn
 
 from . import __version__
 from .airports import AirportDB
+from .diagrams import DiagramStore
 from .logbook import Logbook
 from .plan import PlanManager, Settings
 from .server import create_app
@@ -77,7 +78,8 @@ def main(argv: list[str] | None = None) -> None:
         threading.Thread(target=cleanup_after_update, daemon=True).start()
     if not args.no_update_check:
         updater.start_background_checks()
-    app = create_app(service, logbook, updater, plans, settings, airports)
+    diagrams = DiagramStore(args.data_dir / "diagrams", airports)
+    app = create_app(service, logbook, updater, plans, settings, airports, diagrams=diagrams)
 
     url = f"http://{'localhost' if args.host in ('127.0.0.1', '0.0.0.0') else args.host}:{args.port}/"
     log = logging.getLogger("fstrack")

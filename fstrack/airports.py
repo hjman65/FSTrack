@@ -229,3 +229,19 @@ class AirportDB:
                         if len(out) >= MAX_BBOX_RUNWAYS:
                             return out
         return out
+
+    def airports_in(self, south: float, west: float, north: float, east: float, limit: int = 4,
+                    types: tuple[str, ...] = ("large_airport", "medium_airport", "small_airport")) -> list[Airport]:
+        """Airports in the box that have runways, biggest and most central first."""
+        if east < west:
+            east += 360
+        clat, clon = (south + north) / 2, (west + east) / 2
+        found = []
+        for cy in range(math.floor(south), math.floor(north) + 1):
+            for cx in range(math.floor(west), math.floor(east) + 1):
+                for a in self._grid.get((cy, (cx + 180) % 360 - 180), ()):
+                    lon = a.lon if a.lon >= west else a.lon + 360
+                    if a.type in types and a.runways and south <= a.lat <= north and west <= lon <= east:
+                        found.append((TYPE_RANK[a.type], haversine_nm(clat, clon, a.lat, a.lon), a))
+        found.sort(key=lambda x: (x[0], x[1]))
+        return [a for _, _, a in found[:limit]]
