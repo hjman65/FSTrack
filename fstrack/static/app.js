@@ -87,6 +87,7 @@ const logLayer = L.layerGroup().addTo(map);
 document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
 function setView(v) {
   view = v;
+  document.body.dataset.view = v;  // lets the phone layout hide map buttons behind panels
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === v));
   for (const id of ["live", "plan", "logbook", "settings"]) $(id).classList.toggle("hidden", v !== id);
   logLayer.clearLayers();
@@ -95,7 +96,7 @@ function setView(v) {
   if (v === "logbook") map.removeLayer(planLayer); else planLayer.addTo(map);
   if (v === "logbook") loadLogbook();
   if (v === "plan") renderPlanView(true);
-  if (v === "settings") loadSettings();
+  if (v === "settings") { loadSettings(); loadPhone(); }
 }
 
 $("follow").addEventListener("click", () => {
@@ -396,6 +397,53 @@ $("settings-form").addEventListener("submit", async (e) => {
   setTimeout(() => ($("set-saved").textContent = ""), 2000);
 });
 $("set-check").addEventListener("click", () => $("version").click());
+
+// ----------------------------------------------------------- phone app
+// Inside the FSTrack Android app the page comes from this PC's phone listener: hide what
+// only makes sense at the PC (pairing phones, installing FSTrack updates).
+const IN_APP = /FSTrackAndroid/.test(navigator.userAgent);
+if (IN_APP) document.body.classList.add("in-app");
+let phoneTimer = null;
+async function loadPhone() {
+  clearTimeout(phoneTimer);
+  if (IN_APP) return;
+  let st;
+  try {
+    const r = await fetch("api/phone");
+    if (!r.ok) return;  // not at the PC (e.g. a browser on the network): no pairing from here
+    st = await r.json();
+  } catch { return; }
+  $("phone-section").classList.remove("hidden");
+  $("phone-on").checked = st.enabled;
+  $("phone-body").classList.toggle("hidden", !st.enabled);
+  if (st.enabled) {
+    $("phone-code").textContent = st.code ? `${st.code.slice(0, 3)} ${st.code.slice(3)}` : "––––––";
+    $("phone-expiry").textContent = st.code_expires_in ? `valid for ${Math.ceil(st.code_expires_in / 60)} min` : "";
+    $("phone-name").textContent = st.name;
+    $("phone-addr").textContent = st.addresses.length ? `${st.addresses[0]}:${st.port}` : "this PC's address";
+    const err = st.error || (!st.listening ? "Not listening for phones yet" : null);
+    $("phone-error").textContent = err || "";
+    $("phone-error").classList.toggle("hidden", !err);
+    $("phone-devices").innerHTML = st.devices.length
+      ? `<div class="muted small">Paired phones</div>` + st.devices.map((d) => `<div class="row between device">
+          <span>${esc(d.name)} <small class="muted">since ${new Date(d.paired_at * 1000).toLocaleDateString()}</small></span>
+          <button class="btn danger" data-unpair="${esc(d.id)}" type="button">Remove</button></div>`).join("")
+      : `<div class="muted small">No phones paired yet.</div>`;
+  }
+  // Refresh while Settings is open: a phone pairing shows up, and the code rolls over.
+  if (view === "settings") phoneTimer = setTimeout(loadPhone, 5000);
+}
+async function phoneCall(method, path, body) {
+  const r = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+  if (!r.ok) showToast("Couldn't change phone settings");
+  loadPhone();
+}
+$("phone-on").addEventListener("change", (e) => phoneCall("PUT", "api/phone", { enabled: e.target.checked }));
+$("phone-newcode").addEventListener("click", () => phoneCall("POST", "api/phone/code"));
+$("phone-devices").addEventListener("click", (e) => {
+  const id = e.target.dataset?.unpair;
+  if (id) phoneCall("DELETE", `api/phone/devices/${encodeURIComponent(id)}`);
+});
 $("set-datadir").addEventListener("click", () => window.pywebview.api.open_data_dir());
 
 // ----------------------------------------------------------- flight plan
@@ -1244,10 +1292,11 @@ for (const layer of [radarGroup, metarLayer, sigmetLayer, vatsimLayer, atcLayer]
 }
 
 // ------------------------------------------------------------ desktop app
-// In FSTrack's own window (pywebview), web links open in the user's normal browser.
-const inDesktopApp = () => !!window.pywebview?.api?.open_url;
+// In FSTrack's own window (pywebview) and in the Android app, web links open in the normal browser.
+const inDesktopApp = () => !!(window.pywebview?.api?.open_url || window.FSTrackAndroid);
 function openExternal(url) {
-  if (inDesktopApp()) window.pywebview.api.open_url(url);
+  if (window.pywebview?.api?.open_url) window.pywebview.api.open_url(url);
+  else if (window.FSTrackAndroid) window.FSTrackAndroid.openUrl(url);
   else window.open(url, "_blank", "noopener");
 }
 document.addEventListener("click", (e) => {

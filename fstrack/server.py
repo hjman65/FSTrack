@@ -7,7 +7,7 @@ import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -15,6 +15,7 @@ from . import __version__, simbrief
 from .airports import AirportDB
 from .diagrams import DiagramError, DiagramStore
 from .logbook import Logbook
+from .phone import TOKEN_COOKIE, PairError, PhoneServer
 from .plan import PlanManager, Settings
 from .service import TrackerService
 from .updater import Updater
@@ -43,7 +44,7 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
                plans: PlanManager | None = None, settings: Settings | None = None,
                airports: AirportDB | None = None, weather: Weather | None = None,
                diagrams: DiagramStore | None = None, vatsim: Vatsim | None = None,
-               vatsim_atc: VatsimATC | None = None) -> FastAPI:
+               vatsim_atc: VatsimATC | None = None, phone: PhoneServer | None = None) -> FastAPI:
     updater = updater or Updater()
     weather = weather or Weather()
     vatsim = vatsim or Vatsim()
@@ -84,6 +85,55 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
         except RuntimeError as exc:
             raise HTTPException(409, str(exc)) from exc
         return updater.state()
+
+    # ----------------------------------------------------------- phone app
+    def _phone(request: Request | None = None) -> PhoneServer:
+        if phone is None:
+            raise HTTPException(404, "phone app unavailable")
+        # Pairing admin belongs to whoever sits at this PC: never to the network (the phone
+        # listener refuses these paths too, this covers FSTrack started with --host).
+        if request is not None and (request.client is None or request.client.host not in ("127.0.0.1", "::1")):
+            raise HTTPException(403, "only from this PC")
+        return phone
+
+    @app.get("/api/phone")
+    def phone_state(request: Request) -> dict:
+        ph = _phone(request)
+        st = ph.state()
+        if st["enabled"]:
+            st["code"], st["code_expires_in"] = ph.access.code()
+        return st
+
+    @app.put("/api/phone")
+    async def phone_set(request: Request, body: dict) -> dict:
+        ph = _phone(request)
+        await asyncio.to_thread(ph.set_enabled, bool(body.get("enabled")))
+        return phone_state(request)
+
+    @app.post("/api/phone/code")
+    def phone_new_code(request: Request) -> dict:
+        _phone(request).access.new_code()
+        return phone_state(request)
+
+    @app.delete("/api/phone/devices/{device_id}")
+    def phone_remove(request: Request, device_id: str) -> dict:
+        if not _phone(request).access.remove(device_id):
+            raise HTTPException(404, "no such phone")
+        return phone_state(request)
+
+    @app.post("/api/phone/pair")
+    def phone_pair(body: dict) -> dict:
+        try:
+            return _phone().access.pair(str(body.get("code", "")), str(body.get("device", "")))
+        except PairError as exc:
+            raise HTTPException(403, str(exc)) from exc
+
+    @app.get("/api/phone/hello")
+    def phone_hello(request: Request) -> dict:
+        ph = _phone()
+        token = request.headers.get("x-fstrack-token") or request.cookies.get(TOKEN_COOKIE)
+        return {"app": "fstrack", "id": ph.access.server_id, "name": ph.access.name, "version": __version__,
+                "paired": ph.access.check(token) is not None}
 
     # ------------------------------------------------------------ settings
     @app.get("/api/settings")

@@ -90,12 +90,35 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 
 .plane { filter: drop-shadow(0 0 4px rgba(56, 189, 248, .8)); transition: transform .25s linear; }
 
+/* Phones (and the Android app): tabs at the bottom, panels full width, one-row instruments. */
 @media (max-width: 760px) {
-  #flightcard, .panel { width: auto; right: 12px; }
-  .strip { flex-wrap: wrap; width: calc(100% - 24px); justify-content: center; }
-  .strip > div { min-width: 70px; padding: 4px 8px; border: 0; }
-  .detail { top: auto; left: 12px; bottom: 12px; width: auto; max-height: 45%; }
+  header { height: 46px; gap: 10px; padding: 0 12px; backdrop-filter: none; }  /* a filter would trap the fixed tab bar */
+  .brand { font-size: 17px; }
+  .version { display: none; }
+  nav { position: fixed; left: 0; right: 0; bottom: 0; height: 56px; z-index: 1000; gap: 0; padding: 4px 6px;
+    background: var(--panel); border-top: 1px solid var(--line); backdrop-filter: blur(6px); }
+  .tab { flex: 1; padding: 0 4px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+  main { inset: 46px 0 56px 0; }
+  #flightcard { top: 8px; left: 8px; right: 54px; width: auto; padding: 10px 12px; }
+  .route { font-size: 18px; margin: 6px 0; }
+  .panel, .settings { top: 8px; left: 8px; right: 8px; bottom: 8px; width: auto; }
+  .settings { bottom: auto; max-height: calc(100% - 16px); }
+  .settings input, .settings select { width: 100%; min-width: 0; }
+  .strip { left: 8px; right: 8px; bottom: 8px; transform: none; display: grid; grid-template-columns: repeat(6, 1fr);
+    padding: 6px 2px; }
+  .strip > div { min-width: 0; padding: 0 2px; }
+  .strip dd { font-size: 16px; }
+  .strip dt, .strip small { font-size: 10px; }
+  .detail { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 50%; }
+  .banner { top: 8px; }
+  body:not([data-view="live"]) .leaflet-top { display: none; }
+  .leaflet-control-attribution { font-size: 9px; max-width: 70%; }
+  body[data-view="live"] .leaflet-bottom.leaflet-right { bottom: 76px; }  /* above the instruments */
+  .pair-code { font-size: 26px; letter-spacing: 3px; }
+  .panel > .row.between { flex-wrap: wrap; }
 }
+/* Pinch to zoom on a phone: no need for the + and - buttons. */
+.in-app .leaflet-control-zoom { display: none; }
 
 .version { background: none; border: 0; color: var(--muted); font-size: 12px; font-family: var(--mono); padding: 4px; }
 .version:hover { color: var(--text); }
@@ -206,3 +229,18 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .atc-pop .atc-name { font-size: 12px; }
 .atc-pop .atc-info { margin: 3px 0 0; white-space: pre-wrap; font: 11px/1.35 var(--mono); max-height: 160px; overflow: auto; }
 .over-traffic { cursor: pointer; }
+
+/* Android app pairing (Settings, on the PC) */
+.settings h3 { margin: 0; font-size: 15px; }
+.small { font-size: 12px; }
+.settings .toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.settings .toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
+.settings { max-height: calc(100% - 24px); overflow-y: auto; }
+.pair { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; margin: 8px 0;
+  border: 1px solid var(--line); border-radius: 8px; background: #0b1220; }
+.pair-code { font-family: var(--mono); font-size: 30px; font-weight: 700; letter-spacing: 4px; color: var(--accent); }
+.pair-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.device { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.err { color: var(--bad); font-size: 13px; }
+.in-app #update-chip, .in-app #update-banner, .in-app #set-check, .in-app #version { display: none !important; }
+.settings a { color: var(--accent); }

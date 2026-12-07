@@ -21,6 +21,7 @@ your aircraft, its trail and live instruments. It also records each flight in yo
   - Each flight keeps a recorded track. You can replay it on the map, colour-coded by altitude, with
     an altitude profile.
   - You can export any flight as GeoJSON.
+- **Android app.** Pair your phone with FSTrack on the PC and watch the live map over Wi‑Fi.
 - **Some edge cases are handled.** Pausing the sim doesn't break timers. Moving the aircraft in the sim
   (a teleport) ends the current flight. A taxi that never takes off is thrown away. A flight that ends
   in the air, for example when the sim crashes or you quit mid-flight, is saved as *incomplete*.
@@ -158,6 +159,28 @@ you there, along with your logbook.
 Windows SmartScreen may warn about an unrecognised app, because the exe isn't code-signed.
 Click **More info → Run anyway**.
 
+## Android app
+
+Watch your flight on an Android phone or tablet. The app shows FSTrack's own map, served by
+FSTrack on your PC over your Wi‑Fi, so it always matches the PC version.
+
+1. Download **FSTrack.apk** from the [Releases page](https://github.com/hjman65/FSTrack/releases) on
+   your phone and open it. Android asks you to allow installing apps from your browser the first time.
+2. On the PC, open **Settings** in FSTrack and turn on **Allow phones**. If Windows asks whether
+   FSTrack may use the network, allow **private networks**.
+3. Open the app. It lists the FSTrack PCs on your Wi‑Fi. Tap yours and enter the 6‑digit pairing
+   code shown in FSTrack's Settings. If your PC isn't listed, type the address shown under the code.
+
+From then on the app opens straight to the map, keeps the screen on, and finds the PC again if its
+address changes. To remove a phone, use **Remove** next to it in FSTrack's Settings.
+
+**Security:** FSTrack only listens on your network while **Allow phones** is on, on port 8788 (the
+main port + 1). Only paired phones get the map. Each pairing code works once, expires after
+10 minutes, and is discarded after 5 wrong tries. Each phone gets its own key, which you can revoke.
+The connection is plain HTTP, which is fine on your home Wi‑Fi but not on a network you don't trust.
+To use the app away from home, use a private network such as [Tailscale](https://tailscale.com)
+rather than opening ports on your router.
+
 ## Run from source (Windows)
 
 1. Install [Python 3.10+](https://www.python.org/downloads/) and tick **"Add python.exe to PATH"**.
@@ -195,8 +218,10 @@ fstrack [--sim auto|msfs|xplane|demo] [--port 8787] [--host 127.0.0.1]
 - `--no-window` only runs the server, with no window or browser. Open <http://localhost:8787>
   yourself.
 
-- `--host 0.0.0.0` lets you open the map from a tablet or phone on your network, at
-  `http://<pc-ip>:8787`.
+- `--host 0.0.0.0` lets any browser on your network open the map, at `http://<pc-ip>:8787`.
+  There's no pairing or key on that address, so only use it on a network you trust. The Android app
+  (above) is the safer way to use a phone.
+- `--phone-port` sets the port for the Android app (default: `--port` + 1).
 - The logbook (`logbook.db`, which is SQLite) and the airport data are stored in
   `%LOCALAPPDATA%\FSTrack` by default.
 
@@ -220,6 +245,13 @@ To build the exe yourself on Windows, run `pip install pyinstaller` and then
 `pyinstaller packaging/fstrack.spec`. The result is `dist\FSTrack.exe`. GitHub Actions builds and
 smoke-tests it on every push to `main`. Pushing a `v*` tag attaches the exe to a GitHub Release.
 
+The Android app is in `android/`, a Kotlin project with no libraries beyond Android itself. Build
+it with Gradle 8.11 and the Android SDK: `gradle -p android assembleDebug`. GitHub Actions builds,
+tests and lints it alongside the exe, and attaches a signed `FSTrack.apk` to each release. Signing
+needs these repository secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Every release must use the same key, or phones
+can't install the update.
+
 The code is laid out like this:
 
 - `fstrack/sources/` holds one connector per sim (`msfs.py`, `xplane.py`, `demo.py`), each producing
@@ -227,4 +259,5 @@ The code is laid out like this:
 - `fstrack/tracker.py` is the flight-phase state machine that writes to the logbook.
 - `fstrack/logbook.py` is SQLite storage.
 - `fstrack/server.py` is the FastAPI REST API, plus the `/ws/live` WebSocket feed.
+- `fstrack/phone.py` handles pairing and the network listener for the Android app.
 - `fstrack/static/` is the web UI, built with Leaflet and plain JS.

@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="static/vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="static/style.css">
 </head>
-<body>
+<body data-view="live">
   <header>
     <div class="brand">FS<span>Track</span></div>
     <nav>
@@ -103,6 +103,25 @@
           </label>
           <div class="row"><button class="btn primary" type="submit">Save</button><span id="set-saved" class="muted"></span></div>
         </form>
+        <div id="phone-section" class="hidden">
+          <hr>
+          <div class="row between">
+            <h3>Android app</h3>
+            <label class="toggle"><input id="phone-on" type="checkbox"> Allow phones</label>
+          </div>
+          <p class="muted small">Watch your flight on your Android phone over Wi&#8209;Fi.
+            <a href="https://github.com/hjman65/FSTrack/releases/latest/download/FSTrack.apk" target="_blank" rel="noopener">Download the app (APK)</a></p>
+          <div id="phone-body" class="hidden">
+            <div class="pair">
+              <div><div class="muted small">Pairing code</div><div id="phone-code" class="pair-code">––––––</div></div>
+              <div class="pair-side"><small id="phone-expiry" class="muted"></small><button id="phone-newcode" class="btn" type="button">New code</button></div>
+            </div>
+            <p class="muted small">In the app, tap <b id="phone-name"></b> and enter this code. Not listed? Enter
+              <span id="phone-addr" class="mono"></span> instead. If Windows asks, allow FSTrack on private networks.</p>
+            <div id="phone-error" class="err hidden"></div>
+            <div id="phone-devices"></div>
+          </div>
+        </div>
         <hr>
         <div class="row between"><span>FSTrack <span id="set-version"></span></span>
           <div class="row">

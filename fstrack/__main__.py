@@ -27,6 +27,7 @@ from . import __version__, desktop
 from .airports import AirportDB
 from .diagrams import DiagramStore
 from .logbook import Logbook
+from .phone import PhoneAccess, PhoneServer
 from .plan import PlanManager, Settings
 from .server import create_app
 from .service import TrackerService
@@ -113,6 +114,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                    help="which simulator to connect to (default: auto-detect)")
     p.add_argument("--host", default="127.0.0.1", help="server address (use 0.0.0.0 to view from a tablet)")
     p.add_argument("--port", type=int, default=8787, help="server port (default 8787)")
+    p.add_argument("--phone-port", type=int, default=0,
+                   help="network port for the FSTrack Android app (default: --port + 1)")
     p.add_argument("--xplane-host", default="127.0.0.1", help="machine running X-Plane")
     p.add_argument("--xplane-port", type=int, default=49000, help="X-Plane UDP port (default 49000)")
     p.add_argument("--demo-speed", type=float, default=10.0, help="time compression for --sim demo (default 10x)")
@@ -181,8 +184,12 @@ def run(args: argparse.Namespace, argv: list[str], log_file: Path) -> None:
     diagrams = DiagramStore(args.data_dir / "diagrams", airports)
     vatsim = Vatsim()
     vatsim_atc = VatsimATC(vatsim, AirspaceData(args.data_dir / "vatsim"))
+    phone = PhoneServer(PhoneAccess(args.data_dir / "phone.json"), args.phone_port or args.port + 1)
     app = create_app(service, logbook, updater, plans, settings, airports, diagrams=diagrams,
-                     vatsim=vatsim, vatsim_atc=vatsim_atc)
+                     vatsim=vatsim, vatsim_atc=vatsim_atc, phone=phone)
+    phone.attach(app)
+    if phone.access.enabled:
+        phone.start()
 
     # log_config=None: uvicorn logs through our handlers (the log file), not its own console ones.
     server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port, log_level="warning", log_config=None))
