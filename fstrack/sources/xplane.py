@@ -35,7 +35,10 @@ DATAREFS: list[tuple[str, str]] = [
     ("fuel_kg", "sim/flightmodel/weight/m_fuel_total"),
 ] + [(f"icao{i}", f"sim/aircraft/view/acf_ICAO[{i}]") for i in range(ICAO_BYTES)]
 
-REQUIRED = [k for k, _ in DATAREFS if not k.startswith("icao") and k != "fuel_kg"]
+# The ICAO bytes are required too: a flight takes its aircraft type from its first
+# telemetry, so reporting before they arrive would log the flight with no aircraft.
+# (X-Plane sends them even when blank, as zeros.)
+REQUIRED = [k for k, _ in DATAREFS if k != "fuel_kg"]
 
 
 def encode_rref_request(freq_hz: int, index: int, dataref: str) -> bytes:

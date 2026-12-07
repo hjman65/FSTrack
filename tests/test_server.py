@@ -22,8 +22,9 @@ def test_api_and_live_socket():
         assert "FSTrack" in client.get("/").text
         assert client.get("/static/app.js").status_code == 200
 
+        # The demo source may already have started a live flight: only check the saved one.
         flights = client.get("/api/flights").json()
-        assert [f["id"] for f in flights] == [fid]
+        assert [f["id"] for f in flights if f["status"] != "active"] == [fid]
         detail = client.get(f"/api/flights/{fid}").json()
         assert len(detail["track"]) == 2
         geo = client.get(f"/api/flights/{fid}/geojson")

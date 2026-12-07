@@ -84,6 +84,19 @@ def test_xplane_source_against_fake_sim():
         fake.stop.set()
 
 
+def test_xplane_waits_for_aircraft_type():
+    """Telemetry that arrives before the ICAO bytes must not start a flight with no aircraft."""
+    src = XPlaneSource("127.0.0.1", 9, timeout=1.0)
+    src.sock, src.last_rx = object(), time.time()  # pretend connected; _drain is stubbed below
+    vals = {k: v for k, v in FakeXPlane.VALUES.items() if not k.startswith("icao")}
+    src.values = dict(vals)
+    src._drain = lambda: True
+    assert src.read() is None
+    src.values.update({f"icao{i}": v for i, v in enumerate([ord("C"), ord("1"), ord("7"), ord("2"), 0, 0, 0, 0])})
+    assert src.read().aircraft == "C172"
+    src.sock = None  # nothing real to close
+
+
 def test_xplane_not_running():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.bind(("127.0.0.1", 0))
