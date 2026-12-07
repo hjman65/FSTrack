@@ -113,9 +113,10 @@ class ConnectActivity : Activity() {
         }
         // Edge to edge (Android 15+): keep clear of the status and navigation bars.
         scroll.setOnApplyWindowInsetsListener { v, insets ->
-            val bars = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-            else null
-            if (bars != null) v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            }
             insets
         }
         return scroll
