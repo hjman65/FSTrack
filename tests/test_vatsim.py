@@ -50,16 +50,16 @@ def clock():
     return [1000.0]
 
 
-def test_pilots_in_view_without_personal_details(clock):
+def test_pilots_in_view_without_vatsim_ids(clock):
     v = Vatsim(Feed(), clock=lambda: clock[0])
     res = v.pilots_in(47, -123, 48, -122)
     assert res["updated"] == "2026-12-07T21:59:18Z" and res["total"] == 2
     asa, cessna = res["pilots"]
-    assert asa == {"id": "vatsim-ASA1", "callsign": "ASA1", "lat": 47.4, "lon": -122.3, "alt_ft": 35000,
+    assert asa == {"id": "vatsim-ASA1", "callsign": "ASA1", "name": "Real Name KSEA", "lat": 47.4, "lon": -122.3, "alt_ft": 35000,
                    "heading": 10, "ground_speed_kt": 250, "on_ground": False, "squawk": "4521", "type": "B738",
                    "departure": "KSEA", "arrival": "KPDX", "rules": "IFR"}
     assert cessna["on_ground"] and cessna["rules"] == "VFR"
-    assert "Real Name" not in json.dumps(res) and "1234567" not in json.dumps(res)
+    assert "1234567" not in json.dumps(res)  # names as on VATSIM, but never the VATSIM ID
 
 
 def test_views_across_the_date_line_and_the_whole_world(clock):

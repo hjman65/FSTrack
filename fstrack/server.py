@@ -19,6 +19,7 @@ from .plan import PlanManager, Settings
 from .service import TrackerService
 from .updater import Updater
 from .vatsim import Vatsim, VatsimError
+from .vatsim_atc import AirspaceData, VatsimATC
 from .weather import Weather, WeatherError
 
 STATIC = Path(__file__).parent / "static"
@@ -41,10 +42,12 @@ def _ofp_page(html: str | None) -> HTMLResponse:
 def create_app(service: TrackerService, logbook: Logbook, updater: Updater | None = None,
                plans: PlanManager | None = None, settings: Settings | None = None,
                airports: AirportDB | None = None, weather: Weather | None = None,
-               diagrams: DiagramStore | None = None, vatsim: Vatsim | None = None) -> FastAPI:
+               diagrams: DiagramStore | None = None, vatsim: Vatsim | None = None,
+               vatsim_atc: VatsimATC | None = None) -> FastAPI:
     updater = updater or Updater()
     weather = weather or Weather()
     vatsim = vatsim or Vatsim()
+    vatsim_atc = vatsim_atc or VatsimATC(vatsim, AirspaceData(None))  # no data dir: kept in memory only
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -180,6 +183,13 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     async def vatsim_pilots(south: float, west: float, north: float, east: float) -> dict:
         try:
             return await asyncio.to_thread(vatsim.pilots_in, south, west, north, east)
+        except VatsimError as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    @app.get("/api/vatsim/atc")
+    async def vatsim_controllers() -> dict:
+        try:
+            return await asyncio.to_thread(vatsim_atc.current)
         except VatsimError as exc:
             raise HTTPException(503, str(exc)) from exc
 

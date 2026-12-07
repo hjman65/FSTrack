@@ -60,9 +60,31 @@ FSTrack reads this traffic from your own sim, not from the internet.
 
 The **VATSIM pilots** overlay (green) is off by default. It shows everyone connected to
 [VATSIM](https://vatsim.net) in the area you're viewing, from VATSIM's public data feed. It works
-without a sim running. Click a pilot for their aircraft type, departure and arrival, flight rules,
+without a sim running. Click a pilot for their name, aircraft type, departure and arrival, flight rules,
 speed and squawk. FSTrack fetches the feed at most every 15 seconds, which is how often VATSIM
-updates it, and only while this overlay is on. Pilots' names and VATSIM IDs are not shown.
+updates it, and only while this overlay is on. Pilots are shown with the name they use on VATSIM.
+VATSIM IDs are not shown.
+
+The **VATSIM ATC** overlay is off by default. It shows who is controlling on VATSIM right now,
+worldwide:
+
+- **Centre and FSS:** the FIR or sector they control, outlined in teal, labelled with
+  callsign and frequency.
+- **Approach and departure:** the approach area, outlined in indigo. Where no boundary is
+  published, FSTrack draws a dashed 30 nm circle round the airport.
+- **Clearance, ground, tower and ATIS:** a badge on the airport with a letter for each one
+  online: **C**, **G**, **T** and **A**.
+
+Click an area, a label or a badge for each position's frequency and how long it's been online,
+plus the controller's info or the full ATIS text. ATC refreshes every 30 seconds while the overlay
+is on. Controllers are shown with the name they use on VATSIM, as other VATSIM maps do. VATSIM IDs
+are not shown.
+
+The airspace boundaries come from VATSIM's
+[VATSpy data project](https://github.com/vatsimnetwork/vatspy-data-project) and
+[SimAware TRACON project](https://github.com/vatsimnetwork/simaware-tracon-project), both
+licensed CC BY-SA 4.0. FSTrack downloads them from GitHub the first time you turn on the
+overlay, about 5 MB. It keeps them in its data folder and refreshes them once a week.
 
 **Live weather overlays**
 

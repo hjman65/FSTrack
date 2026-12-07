@@ -798,6 +798,7 @@ function vatsimDetails(a) {
   const route = a.departure || a.arrival ? `${esc(a.departure || "????")} → ${esc(a.arrival || "????")}` : "No flight plan";
   return [
     `<b>${esc(a.callsign)}</b> <span class="muted">VATSIM</span>`,
+    a.name ? esc(a.name) : "",
     [esc(a.type), route, esc(a.rules)].filter(Boolean).join(" · "),
     speedLine(a, [a.squawk ? `squawk ${esc(a.squawk)}` : ""]),
   ].filter(Boolean).join("<br>");
@@ -839,7 +840,8 @@ const trafficLayer = L.layerGroup();
 const simTraffic = trafficRenderer(trafficLayer, aircraftIcon("#fbbf24"), "", simTrafficDetails);
 function renderTraffic(list) { simTraffic.render(list); }
 
-const vatsimLayer = L.layerGroup();
+const VATSIM_ATTR = 'Traffic &amp; ATC: <a href="https://vatsim.net">VATSIM</a>';
+const vatsimLayer = L.layerGroup([], { attribution: VATSIM_ATTR });
 const vatsimTraffic = trafficRenderer(vatsimLayer, aircraftIcon("#4ade80"), "vatsim", vatsimDetails);
 let vatsimTimer = null;
 async function refreshVatsim() {
@@ -876,6 +878,94 @@ map.on("overlayadd overlayremove", (e) => {
 
 addOverlay(trafficLayer, "Sim traffic", true);
 addOverlay(vatsimLayer, "VATSIM pilots", false);
+
+// ------------------------------------------------------------- VATSIM ATC
+// Online controllers drawn as the airspace they work (FIR/sector, TRACON) or as a badge on
+// their airport (delivery, ground, tower, ATIS). Matching is done by the FSTrack server.
+const atcLayer = L.layerGroup([], {
+  attribution: `${VATSIM_ATTR} | Boundaries: <a href="https://github.com/vatsimnetwork/vatspy-data-project">VATSpy</a>,
+    <a href="https://github.com/vatsimnetwork/simaware-tracon-project">SimAware TRACON</a> (CC BY-SA 4.0)`,
+});
+const ATC_STYLE = {
+  fir: { color: "#2dd4bf", weight: 1.5, fillColor: "#2dd4bf", fillOpacity: 0.06 },
+  tracon: { color: "#818cf8", weight: 1.5, fillColor: "#818cf8", fillOpacity: 0.12 },
+};
+const ATC_LETTERS = [["DEL", "C"], ["GND", "G"], ["TWR", "T"], ["ATIS", "A"]];
+let atcTimer = null;
+
+function onlineFor(since) {
+  const t = Date.parse(since);
+  return Number.isFinite(t) ? fmtDur((Date.now() - t) / 1000) : "";
+}
+function atcPopup(title, controllers) {
+  const rows = controllers.map((c) => {
+    const head = `<b>${esc(c.callsign)}</b> <span class="mono">${esc(c.frequency)}</span>`
+      + `${c.atis_code ? ` <span class="tag">${esc(c.atis_code)}</span>` : ""}`
+      + `<span class="muted"> · ${esc(c.facility)}${c.online_since ? ` · ${onlineFor(c.online_since)}` : ""}</span>`;
+    const who = c.name && c.facility !== "ATIS" ? `<div class="atc-name">${esc(c.name)}</div>` : "";
+    return `<div class="atc-row">${head}${who}${c.info ? `<pre class="atc-info">${esc(c.info)}</pre>` : ""}</div>`;
+  }).join("");
+  return `<div class="atc-pop"><div class="atc-title">${esc(title)}</div>${rows}</div>`;
+}
+// Centre labels sit on the FIR's label point; approach labels sit on the top edge of their area,
+// so they don't cover the airport badges in the middle of it.
+function atcAreaLabel(latlng, kind, controllers, onEdge = false) {
+  const text = controllers.map((c) => `${esc(c.callsign)} <span>${esc(c.frequency)}</span>`).join("<br>");
+  return L.marker(latlng, {
+    icon: L.divIcon({ className: "", html: `<div class="atc-label ${kind}${onEdge ? " edge" : ""}">${text}</div>`, iconSize: null }),
+    keyboard: false,
+  });
+}
+function atcBadge(ap) {
+  const has = new Set(ap.controllers.map((c) => c.facility));
+  const letters = ATC_LETTERS.filter(([f]) => has.has(f)).map(([f, l]) => `<i class="atc-${f.toLowerCase()}">${l}</i>`).join("");
+  return L.marker([ap.lat, ap.lon], {
+    icon: L.divIcon({ className: "", html: `<div class="atc-badge"><b>${esc(ap.icao)}</b>${letters}</div>`, iconSize: null }),
+    keyboard: false,
+  }).bindPopup(atcPopup(`${ap.icao} ${ap.name}`, ap.controllers), { maxWidth: 420 });
+}
+
+async function refreshAtc() {
+  if (!map.hasLayer(atcLayer)) return;
+  try {
+    const r = await fetch("api/vatsim/atc");
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail);
+    const d = await r.json();
+    if (!map.hasLayer(atcLayer)) return;  // switched off while loading
+    atcLayer.clearLayers();
+    L.geoJSON(d.areas, {
+      style: (f) => ATC_STYLE[f.properties.kind],
+      onEachFeature: (f, layer) => {
+        const p = f.properties;
+        layer.bindPopup(atcPopup(p.name || p.id, p.controllers), { maxWidth: 420 });
+        const b = layer.getBounds();
+        const onEdge = p.kind === "tracon";
+        const at = onEdge ? L.latLng(b.getNorth(), b.getCenter().lng) : p.label ? L.latLng(p.label) : b.getCenter();
+        atcAreaLabel(at, p.kind, p.controllers, onEdge).bindPopup(atcPopup(p.name || p.id, p.controllers), { maxWidth: 420 }).addTo(atcLayer);
+      },
+    }).addTo(atcLayer);
+    for (const c of d.circles) {
+      const title = `${c.icao} ${c.name} (no published boundary)`;
+      L.circle([c.lat, c.lon], { ...ATC_STYLE.tracon, radius: c.radius_nm * 1852, dashArray: "6 5" })
+        .bindPopup(atcPopup(title, c.controllers), { maxWidth: 420 }).addTo(atcLayer);
+      const top = L.latLng(c.lat + c.radius_nm / 60, c.lon);  // 1 degree of latitude = 60 nm
+      atcAreaLabel(top, "tracon", c.controllers.filter((x) => x.facility === "APP"), true)
+        .bindPopup(atcPopup(title, c.controllers), { maxWidth: 420 }).addTo(atcLayer);
+    }
+    for (const ap of d.airports) atcBadge(ap).addTo(atcLayer);
+    setMapStatus("atc", null);
+  } catch (e) {
+    setMapStatus("atc", `VATSIM ATC unavailable${e.message ? `: ${e.message}` : ""}`);
+  }
+}
+
+map.on("overlayadd overlayremove", (e) => {
+  if (e.layer !== atcLayer) return;
+  clearInterval(atcTimer);
+  atcLayer.clearLayers();
+  if (e.type === "overlayadd") { refreshAtc(); atcTimer = setInterval(refreshAtc, 30e3); } else setMapStatus("atc", null);
+});
+addOverlay(atcLayer, "VATSIM ATC", false);
 addOverlay(radarGroup, "Weather radar", false);
 addOverlay(metarLayer, "METARs (flight category)", false);
 addOverlay(sigmetLayer, "SIGMETs / AIRMETs", false);
@@ -1045,7 +1135,7 @@ addOverlay(diagramLayer, "Airport diagrams", true);
 onMapMoved(refreshDiagrams, 500);
 
 // Overlays switched on in a previous session were added before their handlers existed: start them now.
-for (const layer of [radarGroup, metarLayer, sigmetLayer, vatsimLayer]) {
+for (const layer of [radarGroup, metarLayer, sigmetLayer, vatsimLayer, atcLayer]) {
   if (map.hasLayer(layer)) map.fire("overlayadd", { layer, name: "" });
 }
 

@@ -33,6 +33,8 @@ from .service import TrackerService
 from .sources import make_sources, msfs
 from .tracker import FlightTracker
 from .updater import Updater, cleanup_after_update
+from .vatsim import Vatsim
+from .vatsim_atc import AirspaceData, VatsimATC
 
 log = logging.getLogger("fstrack")
 
@@ -177,7 +179,10 @@ def run(args: argparse.Namespace, argv: list[str], log_file: Path) -> None:
     if not args.no_update_check:
         updater.start_background_checks()
     diagrams = DiagramStore(args.data_dir / "diagrams", airports)
-    app = create_app(service, logbook, updater, plans, settings, airports, diagrams=diagrams)
+    vatsim = Vatsim()
+    vatsim_atc = VatsimATC(vatsim, AirspaceData(args.data_dir / "vatsim"))
+    app = create_app(service, logbook, updater, plans, settings, airports, diagrams=diagrams,
+                     vatsim=vatsim, vatsim_atc=vatsim_atc)
 
     # log_config=None: uvicorn logs through our handlers (the log file), not its own console ones.
     server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port, log_level="warning", log_config=None))

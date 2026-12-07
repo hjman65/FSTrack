@@ -190,3 +190,24 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .gate-label { color: #7dd3fc; } .stand-label { color: #c4b5fd; }
 .term-label { color: #e2e8f0; font: 600 12px system-ui, sans-serif; white-space: nowrap; transform: translate(-50%, -50%);
   text-shadow: 0 0 3px #000, 0 0 3px #000; }
+
+/* VATSIM ATC */
+.atc-label { display: inline-block; transform: translate(-50%, -50%); white-space: nowrap; font: 600 10px/1.25 var(--mono);
+  padding: 2px 5px; border-radius: 4px; background: rgba(11, 18, 32, .82); border: 1px solid; text-align: center; }
+.atc-label.edge { transform: translate(-50%, -100%); }
+.atc-label.fir { color: #99f6e4; border-color: #2dd4bf; }
+.atc-label.tracon { color: #c7d2fe; border-color: #818cf8; }
+.atc-label span { color: #e2e8f0; font-weight: 400; }
+.atc-badge { display: inline-flex; gap: 2px; align-items: center; transform: translate(-50%, -50%); padding: 1px 3px;
+  border-radius: 4px; background: rgba(11, 18, 32, .88); border: 1px solid #475569; font: 700 10px var(--mono); color: #e2e8f0;
+  white-space: nowrap; cursor: pointer; }
+.atc-badge b { margin-right: 2px; }
+.atc-badge i { font-style: normal; width: 13px; text-align: center; border-radius: 3px; color: #0b1220; }
+.atc-badge .atc-del { background: #60a5fa; }
+.atc-badge .atc-gnd { background: #4ade80; }
+.atc-badge .atc-twr { background: #f87171; }
+.atc-badge .atc-atis { background: #facc15; }
+.atc-pop .atc-title { font-weight: 700; margin-bottom: 4px; }
+.atc-pop .atc-row { padding: 4px 0; border-top: 1px solid rgba(148, 163, 184, .3); }
+.atc-pop .atc-name { font-size: 12px; }
+.atc-pop .atc-info { margin: 3px 0 0; white-space: pre-wrap; font: 11px/1.35 var(--mono); max-height: 160px; overflow: auto; }

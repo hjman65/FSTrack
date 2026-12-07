@@ -2,8 +2,8 @@
 
 The feed lists every connected pilot worldwide and is regenerated every 15 seconds, so it is
 fetched at most that often, only while someone has the VATSIM overlay on, and the map is sent
-just the pilots inside its view. Pilots' names and VATSIM IDs are dropped: the map only needs
-callsigns, positions and flight plans.
+just the pilots inside its view. Pilots and controllers keep the name they chose to show on
+VATSIM, as VATSIM maps do; VATSIM IDs are dropped.
 """
 
 from __future__ import annotations
@@ -55,6 +55,7 @@ def _pilot(p: dict) -> dict | None:
     return {
         "id": f"vatsim-{p.get('callsign', '')}",
         "callsign": p.get("callsign") or "",
+        "name": (p.get("name") or "").strip(),
         "lat": lat,
         "lon": lon,
         "alt_ft": p.get("altitude") or 0,
@@ -69,6 +70,27 @@ def _pilot(p: dict) -> dict | None:
     }
 
 
+FACILITIES = {1: "FSS", 2: "DEL", 3: "GND", 4: "TWR", 5: "APP", 6: "CTR"}  # 0 = observer
+UNUSED_FREQ = "199.998"  # what VATSIM shows for a position that isn't on a frequency
+
+
+def _controller(c: dict, atis: bool = False) -> dict | None:
+    """A controller or ATIS station. The name is the one the member chose to show on VATSIM."""
+    facility = "ATIS" if atis else FACILITIES.get(c.get("facility"))
+    callsign = c.get("callsign") or ""
+    if not facility or not callsign or c.get("frequency") in (None, "", UNUSED_FREQ):
+        return None
+    return {
+        "callsign": callsign,
+        "name": (c.get("name") or "").strip(),
+        "facility": facility,
+        "frequency": c["frequency"],
+        "info": "\n".join(line for line in (c.get("text_atis") or []) if line),
+        "atis_code": (c.get("atis_code") or "") if atis else "",
+        "online_since": c.get("logon_time") or "",
+    }
+
+
 def _lon(x: float) -> float:
     return (x + 180) % 360 - 180
 
@@ -79,6 +101,7 @@ class Vatsim:
         self._clock = clock
         self._lock = threading.Lock()  # one fetch at a time; other requests wait for its result
         self._pilots: list[dict] = []
+        self._atc: list[dict] = []
         self._updated: str | None = None
         self._fetched_at = float("-inf")
         self._error: str | None = None  # last failure, while there's no data to show instead
@@ -106,6 +129,8 @@ class Vatsim:
             try:
                 data = self._get(self._feed_url())
                 pilots = [p for p in map(_pilot, data.get("pilots") or []) if p]
+                atc = [c for c in (_controller(c) for c in data.get("controllers") or []) if c]
+                atc += [c for c in (_controller(c, atis=True) for c in data.get("atis") or []) if c]
                 updated = (data.get("general") or {}).get("update_timestamp")
             except (VatsimError, AttributeError) as exc:
                 if not self._pilots:
@@ -115,7 +140,13 @@ class Vatsim:
                 log.info("Keeping the previous VATSIM data: %s", exc)
                 self._fetched_at = self._clock()
                 return
-            self._pilots, self._updated, self._fetched_at, self._error = pilots, updated, self._clock(), None
+            self._pilots, self._atc, self._updated = pilots, atc, updated
+            self._fetched_at, self._error = self._clock(), None
+
+    def atc(self) -> tuple[str | None, list[dict]]:
+        """(feed timestamp, every online controller and ATIS station)."""
+        self._refresh()
+        return self._updated, self._atc
 
     def pilots_in(self, south: float, west: float, north: float, east: float) -> dict:
         """Pilots inside a map view. West may be greater than east across the date line."""
