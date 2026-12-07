@@ -457,6 +457,14 @@ $("sb-import").addEventListener("click", async () => {
   }
 });
 
+$("plan-clear").addEventListener("click", async () => {
+  if (!confirm("Remove the loaded flight plan?")) return;
+  const r = await fetch("api/plan", { method: "DELETE" }).catch(() => null);
+  if (!r?.ok) { showToast("Couldn't remove the flight plan"); return; }
+  showToast("Flight plan removed");
+  loadPlan(null);
+});
+
 $("sb-new").addEventListener("click", async () => {
   if (inDesktopApp()) {
     const { url } = await (await fetch("api/simbrief/dispatch")).json();
@@ -472,6 +480,7 @@ $("sb-new").addEventListener("click", async () => {
 function renderPlanView(fit) {
   const body = $("plan-body");
   const p = currentPlan;
+  $("plan-clear").classList.toggle("hidden", !p);
   if (!p) {
     body.innerHTML = `<div class="empty"><b>No flight plan loaded</b>
       <p>${settings.simbrief_user
@@ -504,17 +513,11 @@ function renderPlanView(fit) {
     <div class="actions">
       ${p.has_ofp ? `<button class="btn" id="plan-ofp">View OFP</button>` : ""}
       ${p.pdf_url ? `<a class="btn" href="${esc(p.pdf_url)}" target="_blank" rel="noopener">PDF briefing</a>` : ""}
-      <button class="btn danger" id="plan-clear">Clear plan</button>
     </div>
     <div id="apt-dep"></div>
     <div id="apt-arr"></div>
     ${p.alternate ? `<p class="muted">Alternate: <span class="mono">${esc(p.alternate.icao)}</span> ${esc(p.alternate.name || "")}</p>` : ""}`;
   $("plan-ofp")?.addEventListener("click", () => openOfp("api/plan/ofp"));
-  $("plan-clear").addEventListener("click", async () => {
-    if (!confirm("Clear the loaded flight plan?")) return;
-    await fetch("api/plan", { method: "DELETE" });
-    loadPlan(null);
-  });
   airportCard("apt-dep", "Departure", p.origin);
   airportCard("apt-arr", "Arrival", p.destination);
   if (fit) {
