@@ -104,6 +104,7 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
   .panel, .settings { top: 8px; left: 8px; right: 8px; bottom: 8px; width: auto; }
   .settings { bottom: auto; max-height: calc(100% - 16px); }
   .settings input, .settings select { width: 100%; min-width: 0; }
+  .settings label { grid-template-columns: minmax(0, 1fr); }
   .strip { left: 8px; right: 8px; bottom: 8px; transform: none; display: grid; grid-template-columns: repeat(6, 1fr);
     padding: 6px 2px; }
   .strip > div { min-width: 0; padding: 0 2px; }
@@ -244,3 +245,9 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .err { color: var(--bad); font-size: 13px; }
 .in-app #update-chip, .in-app #update-banner, .in-app #set-check, .in-app #version { display: none !important; }
 .settings a { color: var(--accent); }
+
+/* Android app without a PC: no sim, no live flight, no logbook (those are on the PC). */
+.standalone #conn, .standalone #flightcard, .standalone #instruments, .standalone .tab[data-view="logbook"] { display: none !important; }
+@media (max-width: 760px) {
+  .standalone body[data-view="live"] .leaflet-bottom.leaflet-right { bottom: 0; }
+}

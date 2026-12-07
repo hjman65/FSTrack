@@ -30,12 +30,16 @@ import android.widget.TextView
 import kotlin.concurrent.thread
 
 /**
- * The map: FSTrack's own web page, served by the PC, in a WebView. Map and features update with
- * FSTrack on the PC; this app only connects, keeps the screen on and finds the PC again if its
- * address changes.
+ * The map: FSTrack's own web page in a WebView, in one of two modes.
+ *
+ * - Paired: the page comes from FSTrack on the PC, with the live flight and the logbook. This app
+ *   connects, keeps the screen on, and finds the PC again if its address changes.
+ * - Without a PC: the page is bundled in the app, and its /api requests are answered on the phone
+ *   by FSTrack's Python code (see [LocalServer]). No sim and no logbook, everything else works.
  */
 class MapActivity : Activity() {
-    private lateinit var pc: PairedPc
+    private var pc: PairedPc? = null
+    private var local: LocalServer? = null
     private lateinit var web: WebView
     private lateinit var errorBox: LinearLayout
     private lateinit var errorText: TextView
@@ -46,7 +50,11 @@ class MapActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pc = Store.load(this) ?: return backToConnect(null)
+        pc = Store.load(this)
+        if (pc == null) {
+            if (!Store.isStandalone(this)) return backToConnect(null)
+            local = LocalServer(applicationContext).also { it.warmUp() }
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         web = WebView(this).apply {
@@ -111,14 +119,18 @@ class MapActivity : Activity() {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(8), 0, dp(20))
             })
-            addView(btn("Try now") { reconnect() }, LinearLayout.LayoutParams(dp(220), -2))
-            addView(btn("Connect to another PC") {
-                startActivity(Intent(this@MapActivity, ConnectActivity::class.java).putExtra(ConnectActivity.EXTRA_CHOOSE, true))
-            }, LinearLayout.LayoutParams(dp(220), -2).apply { topMargin = dp(10) })
+            addView(btn("Try now") { reconnect() }, LinearLayout.LayoutParams(dp(240), -2))
+            addView(btn("Use without the PC") { useWithoutPc() }, LinearLayout.LayoutParams(dp(240), -2).apply { topMargin = dp(10) })
+            addView(btn("Connect to another PC") { connectToPc() }, LinearLayout.LayoutParams(dp(240), -2).apply { topMargin = dp(10) })
         }
     }
 
     private fun load() {
+        val pc = pc
+        if (pc == null) {
+            web.loadUrl(LocalServer.BASE_URL)
+            return
+        }
         val cookies = CookieManager.getInstance()
         cookies.setCookie(pc.baseUrl, "fstrack_token=${pc.token}; Path=/; SameSite=Strict")
         cookies.flush()
@@ -134,6 +146,7 @@ class MapActivity : Activity() {
 
     /** Can we reach the PC? If not, look for it on the Wi-Fi: its address may have changed. */
     private fun reconnect() {
+        val pc = pc ?: return
         if (reconnecting) return
         reconnecting = true
         main.removeCallbacks(retry)
@@ -158,8 +171,8 @@ class MapActivity : Activity() {
                     problem != null -> showError(problem)
                     else -> {
                         if (target != pc) {
-                            pc = target
-                            Store.save(this, pc)
+                            this.pc = target
+                            Store.save(this, target)
                         }
                         errorBox.visibility = View.GONE
                         load()
@@ -177,13 +190,25 @@ class MapActivity : Activity() {
         finish()
     }
 
+    private fun connectToPc() {
+        startActivity(Intent(this, ConnectActivity::class.java).putExtra(ConnectActivity.EXTRA_CHOOSE, true))
+    }
+
+    /** Forget the PC and open the map on its own. */
+    private fun useWithoutPc() {
+        Store.clear(this)
+        Store.setStandalone(this, true)
+        startActivity(Intent(this, MapActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        finish()
+    }
+
     override fun onResume() {
         super.onResume()
         if (::web.isInitialized) {
             web.onResume()
             // Back from the background: the PC may have gone, or moved. The page reconnects
             // its live feed itself; this catches the cases it can't fix.
-            if (errorBox.visibility != View.VISIBLE) checkStillThere()
+            if (pc != null && errorBox.visibility != View.VISIBLE) checkStillThere()
         }
     }
 
@@ -200,6 +225,7 @@ class MapActivity : Activity() {
     }
 
     private fun checkStillThere() {
+        val pc = pc ?: return
         thread {
             val ok = runCatching { Net.hello(pc.host, pc.port, pc.token).optBoolean("paired") }
             runOnUiThread {
@@ -211,6 +237,7 @@ class MapActivity : Activity() {
     }
 
     private fun isOurs(uri: Uri): Boolean {
+        val pc = pc ?: return uri.scheme == "https" && uri.host == LocalServer.HOST
         val base = Uri.parse(pc.baseUrl)
         return uri.scheme == "http" && uri.host == base.host && uri.port == base.port
     }
@@ -229,6 +256,22 @@ class MapActivity : Activity() {
         fun openUrl(url: String) {
             runOnUiThread { openExternally(Uri.parse(url)) }
         }
+
+        @JavascriptInterface
+        fun isStandalone(): Boolean = pc == null
+
+        @JavascriptInterface
+        fun pcName(): String = pc?.name ?: ""
+
+        @JavascriptInterface
+        fun connectToPc() {
+            runOnUiThread { this@MapActivity.connectToPc() }
+        }
+
+        @JavascriptInterface
+        fun useWithoutPc() {
+            runOnUiThread { this@MapActivity.useWithoutPc() }
+        }
     }
 
     inner class Client : WebViewClient() {
@@ -238,15 +281,18 @@ class MapActivity : Activity() {
             return true
         }
 
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+            local?.serve(request)
+
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (request.isForMainFrame) reconnect()
+            if (request.isForMainFrame && pc != null) reconnect()
         }
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-            if (!request.isForMainFrame) return
+            if (!request.isForMainFrame || pc == null) return
             when (response.statusCode) {
                 401 -> reconnect()  // checks with the PC, then asks to pair again if needed
-                503 -> showError("Phone connections are switched off in FSTrack on ${pc.name}.\nTurn on “Allow phones” in Settings.")
+                503 -> showError("Phone connections are switched off in FSTrack on ${pc?.name}.\nTurn on “Allow phones” in Settings.")
             }
         }
     }

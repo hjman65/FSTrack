@@ -37,7 +37,7 @@ class ConnectActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val choosing = intent.getBooleanExtra(EXTRA_CHOOSE, false)
-        if (!choosing && Store.load(this) != null) {
+        if (!choosing && (Store.load(this) != null || Store.isStandalone(this))) {
             openMap()
             return
         }
@@ -77,9 +77,18 @@ class ConnectActivity : Activity() {
         if (message != null) {
             col.addView(text(message, 15f, Color.parseColor("#FBBF24")).apply { setPadding(0, dp(16), 0, 0) })
         }
-        col.addView(text("1. On your PC, open FSTrack → Settings and turn on “Allow phones”.\n" +
-            "2. Pick your PC below and enter the pairing code shown there.", 15f).apply {
-            setPadding(0, dp(20), 0, dp(8))
+        col.addView(text("Connect to FSTrack on your PC to follow your flight live. Or skip this and use the map " +
+            "on its own: weather, VATSIM, airport diagrams and your SimBrief plan, no PC needed.", 15f).apply {
+            setPadding(0, dp(16), 0, dp(10))
+            setLineSpacing(0f, 1.2f)
+        })
+        col.addView(button("Use without a PC", primary = true) {
+            Store.setStandalone(this, true)
+            openMap()
+        }, LinearLayout.LayoutParams(-1, -2))
+        col.addView(text("To connect: on your PC, open FSTrack → Settings and turn on “Allow phones”. " +
+            "Then pick your PC below and enter the pairing code shown there.", 15f).apply {
+            setPadding(0, dp(24), 0, dp(4))
             setLineSpacing(0f, 1.2f)
         })
 
@@ -137,7 +146,7 @@ class ConnectActivity : Activity() {
                 status.text = if (found.isEmpty()) "No FSTrack found. Is “Allow phones” on, and is this phone on the same Wi-Fi?"
                 else "Tap your PC:"
                 for (pc in found) {
-                    list.addView(button("${pc.name}   ·   ${pc.host}", primary = true) { askCode(pc.host, pc.port, pc.name) },
+                    list.addView(button("${pc.name}   ·   ${pc.host}") { askCode(pc.host, pc.port, pc.name) },
                         LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
                 }
             }
@@ -193,6 +202,7 @@ class ConnectActivity : Activity() {
             runOnUiThread {
                 result.onSuccess {
                     Store.save(this, it)
+                    Store.setStandalone(this, false)
                     openMap()
                 }.onFailure {
                     status.text = ""

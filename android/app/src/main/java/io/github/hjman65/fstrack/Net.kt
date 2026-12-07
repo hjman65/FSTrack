@@ -42,7 +42,16 @@ object Store {
     }
 
     fun clear(ctx: Context) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("id").remove("name").remove("host").remove("port").remove("token").apply()
+    }
+
+    /** Chose "Use without a PC": the map opens on its own instead of asking to connect. */
+    fun isStandalone(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("standalone", false)
+
+    fun setStandalone(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("standalone", on).apply()
     }
 }
 

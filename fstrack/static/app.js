@@ -2,6 +2,21 @@
 
 // ---------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
+
+// The Android app without a PC: the page comes from the app itself, and /api is answered on
+// the phone (fstrack/standalone.py). The app can't see request bodies, so they travel in a header.
+const STANDALONE = !!window.FSTrackAndroid?.isStandalone?.();
+if (STANDALONE) {
+  document.documentElement.classList.add("standalone");
+  const realFetch = window.fetch.bind(window);
+  window.fetch = (url, opts = {}) => {
+    if (opts.body != null && typeof url === "string" && url.startsWith("api/")) {
+      const { body, ...rest } = opts;
+      opts = { ...rest, headers: { ...(rest.headers || {}), "X-FSTrack-Body": encodeURIComponent(body) } };
+    }
+    return realFetch(url, opts);
+  };
+}
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const fmtInt = (n) => (n == null ? "—" : Math.round(n).toLocaleString());
 const pad = (n) => String(n).padStart(2, "0");
@@ -26,6 +41,18 @@ const PHASE_LABEL = { idle: "No flight", taxi_out: "Taxi out", airborne: "Airbor
 
 // -------------------------------------------------------------------- map
 const map = L.map("map", { zoomControl: false, worldCopyJump: true }).setView([30, -40], 3);
+// Without a sim there's no aircraft to centre on: open where the map was left.
+const VIEW_KEY = "fstrack.view";
+if (STANDALONE) {
+  try {
+    const v = JSON.parse(localStorage.getItem(VIEW_KEY));
+    if (v) map.setView([v.lat, v.lon], v.zoom);
+  } catch { /* first run */ }
+  map.on("moveend", () => {
+    const c = map.getCenter();
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ lat: c.lat, lon: c.lng, zoom: map.getZoom() }));
+  });
+}
 L.control.zoom({ position: "topright" }).addTo(map);
 // All base maps are free and need no API key. "Dark" is the standard OpenStreetMap map
 // with a colour-inverting filter (see .tiles-dark in style.css).
@@ -401,8 +428,20 @@ $("set-check").addEventListener("click", () => $("version").click());
 // ----------------------------------------------------------- phone app
 // Inside the FSTrack Android app the page comes from this PC's phone listener: hide what
 // only makes sense at the PC (pairing phones, installing FSTrack updates).
-const IN_APP = /FSTrackAndroid/.test(navigator.userAgent);
+const IN_APP = /FSTrackAndroid/.test(navigator.userAgent) || STANDALONE;
 if (IN_APP) document.body.classList.add("in-app");
+// In the app: which PC (if any) it's connected to, and switching.
+if (window.FSTrackAndroid?.isStandalone) {
+  $("app-section").classList.remove("hidden");
+  const name = window.FSTrackAndroid.pcName?.() || "your PC";
+  $("app-mode").innerHTML = STANDALONE
+    ? "Not connected to a PC. Connect to FSTrack on your PC to follow your flight live and see your logbook."
+    : `Connected to FSTrack on <b>${esc(name)}</b>.`;
+  $("app-connect").textContent = STANDALONE ? "Connect to your PC" : "Connect to another PC";
+  $("app-connect").addEventListener("click", () => window.FSTrackAndroid.connectToPc());
+  $("app-alone").classList.toggle("hidden", STANDALONE);
+  $("app-alone").addEventListener("click", () => window.FSTrackAndroid.useWithoutPc());
+}
 let phoneTimer = null;
 async function loadPhone() {
   clearTimeout(phoneTimer);
@@ -1311,4 +1350,9 @@ window.addEventListener("pywebviewready", () => {
 });
 
 loadSettings();
-connect();
+if (STANDALONE) {
+  // No live feed: ask the phone now and then (it reports no sim, plus any SimBrief plan).
+  const tick = async () => { try { render(await (await fetch("api/status")).json()); } catch { /* retry */ } };
+  tick();
+  setInterval(tick, 5000);
+} else connect();
