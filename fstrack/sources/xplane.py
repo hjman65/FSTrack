@@ -10,7 +10,7 @@ import socket
 import struct
 import time
 
-from ..models import Telemetry
+from ..models import Telemetry, TrafficAircraft
 from .base import SimSource
 
 M_TO_FT = 3.28084
@@ -39,6 +39,60 @@ DATAREFS: list[tuple[str, str]] = [
 # telemetry, so reporting before they arrive would log the flight with no aircraft.
 # (X-Plane sends them even when blank, as zeros.)
 REQUIRED = [k for k, _ in DATAREFS if k != "fuel_kg"]
+
+# Other aircraft, from X-Plane's TCAS target list (X-Plane 11.50+). AI traffic and plugins
+# that inject traffic through the TCAS API (e.g. SayIntentions) all show up here.
+# Slot 0 is the user's aircraft. Character fields are 8 bytes per target.
+TRAFFIC_TARGETS = 24
+TRAFFIC_HZ = 2
+TCAS = "sim/cockpit2/tcas"
+TRAFFIC_REFS: list[tuple[str, str]] = [("tcas_n", f"{TCAS}/indicators/tcas_num_acf")]
+for _i in range(1, TRAFFIC_TARGETS + 1):
+    TRAFFIC_REFS += [
+        (f"t{_i}_lat", f"{TCAS}/targets/position/lat[{_i}]"),
+        (f"t{_i}_lon", f"{TCAS}/targets/position/lon[{_i}]"),
+        (f"t{_i}_ele", f"{TCAS}/targets/position/ele[{_i}]"),  # metres MSL
+        (f"t{_i}_psi", f"{TCAS}/targets/position/psi[{_i}]"),
+        (f"t{_i}_wow", f"{TCAS}/targets/position/weight_on_wheels[{_i}]"),
+        (f"t{_i}_modes", f"{TCAS}/targets/modeS_id[{_i}]"),
+    ]
+    TRAFFIC_REFS += [(f"t{_i}_fid{k}", f"{TCAS}/targets/flight_id[{_i * 8 + k}]") for k in range(8)]
+    TRAFFIC_REFS += [(f"t{_i}_typ{k}", f"{TCAS}/targets/icao_type[{_i * 8 + k}]") for k in range(4)]
+# Every dataref we subscribe to; the list index is the RREF index X-Plane echoes back.
+ALL_REFS = DATAREFS + TRAFFIC_REFS
+
+
+def _chars(v: dict[str, float], prefix: str, n: int) -> str:
+    out = ""
+    for k in range(n):
+        c = int(v.get(f"{prefix}{k}", 0))
+        if not 32 <= c < 127:
+            break
+        out += chr(c)
+    return out.strip()
+
+
+def values_to_traffic(v: dict[str, float]) -> list[TrafficAircraft]:
+    count = int(v.get("tcas_n", 0))  # targets in use, including the user at slot 0
+    out = []
+    for i in range(1, min(count, TRAFFIC_TARGETS + 1)):
+        lat, lon = v.get(f"t{i}_lat"), v.get(f"t{i}_lon")
+        if lat is None or lon is None or (lat == 0 and lon == 0):
+            continue
+        modes = int(v.get(f"t{i}_modes", 0))
+        flight_id = _chars(v, f"t{i}_fid", 8)
+        out.append(TrafficAircraft(
+            id=f"xp-{modes:06x}" if modes else f"xp-slot{i}",
+            lat=lat,
+            lon=lon,
+            alt_ft=v.get(f"t{i}_ele", 0.0) * M_TO_FT,
+            heading=v.get(f"t{i}_psi", 0.0) % 360,
+            on_ground=v.get(f"t{i}_wow", 0.0) >= 0.5,
+            callsign=flight_id,
+            atc_id=flight_id,
+            type=_chars(v, f"t{i}_typ", 4),
+        ))
+    return out
 
 
 def encode_rref_request(freq_hz: int, index: int, dataref: str) -> bytes:
@@ -94,10 +148,10 @@ class XPlaneSource(SimSource):
         self.values: dict[str, float] = {}
         self.last_rx = 0.0
 
-    def _subscribe(self, freq: int) -> None:
+    def _subscribe(self, freq: int, start: int = 0, end: int = len(DATAREFS)) -> None:
         assert self.sock is not None
-        for idx, (_, ref) in enumerate(DATAREFS):
-            self.sock.sendto(encode_rref_request(freq, idx, ref), self.addr)
+        for idx in range(start, end):
+            self.sock.sendto(encode_rref_request(freq, idx, ALL_REFS[idx][1]), self.addr)
 
     def _drain(self) -> bool:
         """Read every waiting packet. Returns True if any RREF data arrived."""
@@ -112,8 +166,8 @@ class XPlaneSource(SimSource):
                 # Windows reports ICMP "port unreachable" this way when X-Plane is not running.
                 return got
             for idx, val in decode_rref_reply(packet).items():
-                if 0 <= idx < len(DATAREFS):
-                    self.values[DATAREFS[idx][0]] = val
+                if 0 <= idx < len(ALL_REFS):
+                    self.values[ALL_REFS[idx][0]] = val
                     got = True
 
     def connect(self) -> bool:
@@ -130,6 +184,11 @@ class XPlaneSource(SimSource):
         while time.time() < deadline:
             if self._drain() and "lat" in self.values:
                 self.last_rx = time.time()
+                # Only once X-Plane answers: no point sending hundreds of requests to nobody.
+                try:
+                    self._subscribe(TRAFFIC_HZ, len(DATAREFS), len(ALL_REFS))
+                except OSError:
+                    pass
                 return True
             time.sleep(0.05)
         self.close()
@@ -149,10 +208,13 @@ class XPlaneSource(SimSource):
             return None
         return values_to_telemetry(self.values, now)
 
+    def traffic(self) -> list[TrafficAircraft] | None:
+        return values_to_traffic(self.values) if self.sock is not None else None
+
     def close(self) -> None:
         if self.sock is not None:
             try:
-                self._subscribe(0)
+                self._subscribe(0, 0, len(ALL_REFS))
             except OSError:
                 pass
             self.sock.close()

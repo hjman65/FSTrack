@@ -35,6 +35,31 @@ class Telemetry:
         return asdict(self)
 
 
+@dataclass
+class TrafficAircraft:
+    """Another aircraft in the sim (AI, multiplayer or injected traffic such as SayIntentions)."""
+
+    id: str  # stable while the aircraft exists in the sim
+    lat: float
+    lon: float
+    alt_ft: float
+    heading: float  # true, degrees
+    ground_speed_kt: float | None = None
+    vs_fpm: float | None = None
+    on_ground: bool = False
+    callsign: str = ""  # what the sim shows: airline + flight number, else the ATC ID
+    atc_id: str = ""  # tail number / ATC ID
+    type: str = ""  # ICAO type, e.g. B738
+    title: str = ""  # MSFS model title
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["alt_ft"] = round(self.alt_ft)
+        d["heading"] = round(self.heading % 360, 1)
+        d["lat"], d["lon"] = round(self.lat, 5), round(self.lon, 5)
+        return d
+
+
 def haversine_nm(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dp = p2 - p1

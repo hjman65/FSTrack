@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 
-from ..models import Telemetry, bearing_deg, destination, haversine_nm
+from ..models import Telemetry, TrafficAircraft, bearing_deg, destination, haversine_nm
 from .base import SimSource
 
 ORIGIN = (47.4637, -122.3080, 433.0)  # KSEA 16L threshold, field elevation ft
@@ -20,6 +20,13 @@ GLIDE_FT_PER_NM = 318.0  # 3 degree glidepath
 FAF_NM = 8.0
 FAF = destination(DEST[0], DEST[1], DEST_RWY_HDG + 180, FAF_NM)
 FAF_ALT = DEST[2] + FAF_NM * GLIDE_FT_PER_NM
+
+# Fake traffic orbiting around the route: (callsign, type, centre, radius nm, alt ft, kt, clockwise)
+DEMO_TRAFFIC = [
+    ("DAL412", "A321", (47.20, -122.35), 9.0, 7000.0, 250.0, True),
+    ("N172SP", "C172", (46.60, -122.50), 4.0, 3500.0, 110.0, False),
+    ("ASA889", "B39M", (45.95, -122.55), 12.0, 11000.0, 280.0, True),
+]
 
 
 class DemoSource(SimSource):
@@ -51,6 +58,22 @@ class DemoSource(SimSource):
 
     def close(self) -> None:
         self.last = None
+
+    def traffic(self) -> list[TrafficAircraft] | None:
+        if self.last is None:
+            return None
+        now = time.time()
+        out = []
+        for n, (callsign, typ, centre, radius, alt, kt, cw) in enumerate(DEMO_TRAFFIC):
+            # Angle round the circle, in degrees: a full lap takes 2*pi*r/kt hours (sped up).
+            deg = (now * self.speed * kt / 3600 / (6.2832 * radius) * 360) % 360
+            deg = deg if cw else -deg
+            lat, lon = destination(centre[0], centre[1], deg, radius)
+            out.append(TrafficAircraft(
+                id=f"demo-{n}", lat=lat, lon=lon, alt_ft=alt, heading=(deg + (90 if cw else -90)) % 360,
+                ground_speed_kt=kt, vs_fpm=0.0, callsign=callsign, atc_id=callsign.split()[-1], type=typ,
+            ))
+        return out
 
     # --- simple kinematic "flight model" ---------------------------------
     def _ground_elev(self) -> float:

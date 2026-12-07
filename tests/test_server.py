@@ -42,3 +42,43 @@ def test_api_and_live_socket():
         assert client.delete(f"/api/flights/{fid}").status_code == 200
         assert client.get(f"/api/flights/{fid}").status_code == 404
         assert client.delete(f"/api/flights/{fid}").status_code == 404
+
+
+def test_traffic_is_nearest_first_within_range_and_never_fatal():
+    from fstrack.models import Telemetry, TrafficAircraft, destination
+    from fstrack.sources.base import SimSource
+
+    me = Telemetry(sim="demo", timestamp=0, lat=47.0, lon=-122.0, alt_ft=5000, agl_ft=4000, heading=0,
+                   ground_speed_kt=200, ias_kt=180, vs_fpm=0)
+
+    def ac(name, nm):
+        lat, lon = destination(me.lat, me.lon, 90, nm)
+        return TrafficAircraft(id=name, lat=lat, lon=lon, alt_ft=3000, heading=0, callsign=name)
+
+    class Src(SimSource):
+        fail = False
+        def connect(self): return True
+        def read(self): return None
+        def close(self): pass
+        def traffic(self):
+            if self.fail:
+                raise RuntimeError("boom")
+            return [ac("far", 150), ac("mid", 40), ac("near", 2)]
+
+    src = Src()
+    service = TrackerService([src], FlightTracker(Logbook(":memory:")))
+    service.latest = me
+    service._update_traffic(src)
+    assert [a["callsign"] for a in service.snapshot()["traffic"]] == ["near", "mid"]
+    src.fail = True
+    service._update_traffic(src)  # logged, not raised
+    assert service.snapshot()["traffic"] == []
+
+
+def test_demo_sim_reports_traffic():
+    src = DemoSource()
+    assert src.traffic() is None  # not connected
+    src.connect()
+    found = src.traffic()
+    assert len(found) == 3 and {a.type for a in found} == {"A321", "C172", "B39M"}
+    assert all(0 <= a.heading < 360 for a in found)

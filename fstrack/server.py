@@ -18,6 +18,7 @@ from .logbook import Logbook
 from .plan import PlanManager, Settings
 from .service import TrackerService
 from .updater import Updater
+from .vatsim import Vatsim, VatsimError
 from .weather import Weather, WeatherError
 
 STATIC = Path(__file__).parent / "static"
@@ -40,9 +41,10 @@ def _ofp_page(html: str | None) -> HTMLResponse:
 def create_app(service: TrackerService, logbook: Logbook, updater: Updater | None = None,
                plans: PlanManager | None = None, settings: Settings | None = None,
                airports: AirportDB | None = None, weather: Weather | None = None,
-               diagrams: DiagramStore | None = None) -> FastAPI:
+               diagrams: DiagramStore | None = None, vatsim: Vatsim | None = None) -> FastAPI:
     updater = updater or Updater()
     weather = weather or Weather()
+    vatsim = vatsim or Vatsim()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -172,6 +174,14 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     @app.get("/api/wx/sigmets")
     async def wx_sigmets() -> dict:
         return await _wx(weather.sigmets)
+
+    # -------------------------------------------------------------- VATSIM
+    @app.get("/api/vatsim")
+    async def vatsim_pilots(south: float, west: float, north: float, east: float) -> dict:
+        try:
+            return await asyncio.to_thread(vatsim.pilots_in, south, west, north, east)
+        except VatsimError as exc:
+            raise HTTPException(503, str(exc)) from exc
 
     # ------------------------------------------------------------ diagrams
     @app.get("/api/diagrams")

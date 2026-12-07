@@ -7,7 +7,7 @@ import threading
 import time
 from collections import deque
 
-from .models import Telemetry
+from .models import Telemetry, haversine_nm
 from .plan import PlanManager
 from .sources import SimSource
 from .tracker import FlightTracker
@@ -16,6 +16,9 @@ log = logging.getLogger(__name__)
 
 POLL_INTERVAL_S = 0.1
 RETRY_INTERVAL_S = 3.0
+TRAFFIC_INTERVAL_S = 1.0
+TRAFFIC_RANGE_NM = 120.0
+TRAFFIC_MAX = 150
 
 
 class TrackerService:
@@ -27,6 +30,7 @@ class TrackerService:
         self.latest: Telemetry | None = None
         self.source: SimSource | None = None
         self.events: deque[dict] = deque(maxlen=50)
+        self.traffic: list[dict] = []
         self.event_seq = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -51,6 +55,7 @@ class TrackerService:
                 "plan": self.plans.summary() if self.plans else None,
                 "progress": self.plans.last_progress if self.plans else None,
                 "events": list(self.events),
+                "traffic": self.traffic,
             }
 
     def _emit(self, events: list[str], t: Telemetry | None) -> None:
@@ -69,9 +74,27 @@ class TrackerService:
                     self._read_loop(src)
             self._stop.wait(RETRY_INTERVAL_S)
 
+    def _update_traffic(self, src: SimSource) -> None:
+        """Other aircraft near the user, nearest first."""
+        try:
+            found = src.traffic() or []
+        except Exception:  # noqa: BLE001 - traffic is optional; never drop the sim connection for it
+            log.exception("Reading traffic from %s failed", src.label)
+            found = []
+        with self.lock:
+            me = self.latest
+        if me is not None:
+            ranked = sorted(((haversine_nm(me.lat, me.lon, a.lat, a.lon), a) for a in found), key=lambda x: x[0])
+            near = [a.to_dict() for d, a in ranked if d <= TRAFFIC_RANGE_NM][:TRAFFIC_MAX]
+        else:
+            near = [a.to_dict() for a in found[:TRAFFIC_MAX]]
+        with self.lock:
+            self.traffic = near
+
     def _read_loop(self, src: SimSource) -> None:
         with self.lock:
             self.source = src
+        next_traffic = 0.0
         try:
             while not self._stop.is_set():
                 try:
@@ -86,6 +109,9 @@ class TrackerService:
                         if self.plans:
                             self.plans.update_progress(t, airborne=self.tracker.phase == "airborne")
                         self._emit(events, t)
+                if time.monotonic() >= next_traffic:
+                    next_traffic = time.monotonic() + TRAFFIC_INTERVAL_S
+                    self._update_traffic(src)
                 self._stop.wait(POLL_INTERVAL_S)
         finally:
             src.close()
@@ -93,5 +119,6 @@ class TrackerService:
                 self._emit(self.tracker.end("disconnect"), self.latest)
                 self.source = None
                 self.latest = None
+                self.traffic = []
                 if self.plans:
                     self.plans.update_progress(None, airborne=False)

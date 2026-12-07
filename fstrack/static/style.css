@@ -162,6 +162,12 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .wpt-label::before { display: none; }
 .rwy-label { color: #e2e8f0; font: 700 11px var(--mono); text-shadow: 0 0 3px #000, 0 0 3px #000; white-space: nowrap; }
 .hide-wpt .wpt-label { display: none; }
+.traffic-plane { filter: drop-shadow(0 0 3px rgba(0, 0, 0, .9)); }
+.traffic-label { background: transparent; border: 0; box-shadow: none; color: #fde68a; font: 600 11px var(--mono);
+  text-shadow: 0 0 3px #000, 0 0 3px #000; padding: 0; white-space: nowrap; }
+.traffic-label::before { display: none; }
+.traffic-label.vatsim { color: #bbf7d0; }
+.hide-wpt .traffic-label { display: none; }
 
 /* Dark base map: standard OpenStreetMap tiles, colour-inverted (no API key needed). */
 .tiles-dark { filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.9) saturate(0.6); }

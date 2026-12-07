@@ -9,8 +9,9 @@ from __future__ import annotations
 import logging
 import time
 
-from ..models import Telemetry
+from ..models import Telemetry, TrafficAircraft
 from .base import SimSource
+from .msfs_traffic import MSFSTraffic
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +59,7 @@ class MSFSSource(SimSource):
         self.requests: dict[str, object] = {}
         self.aircraft = ""
         self.failed_reads = 0
+        self.traffic_reader: MSFSTraffic | None = None
 
     def connect(self) -> bool:
         if not AVAILABLE:
@@ -72,7 +74,22 @@ class MSFSSource(SimSource):
         self.requests = {k: Request(d, self.sm, _time=self.cache_ms) for k, d in SIMVARS.items()}
         self.aircraft = self._read_aircraft()
         self.failed_reads = 0
+        try:
+            self.traffic_reader = MSFSTraffic(self.sm)
+        except Exception as exc:  # noqa: BLE001 - traffic is optional; tracking must still work
+            log.warning("MSFS traffic unavailable: %s", exc)
+            self.traffic_reader = None
         return True
+
+    def traffic(self) -> list[TrafficAircraft] | None:
+        if self.traffic_reader is None:
+            return None
+        try:
+            return self.traffic_reader.poll()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("MSFS traffic stopped: %s", exc)
+            self.traffic_reader = None
+            return None
 
     def _read_aircraft(self) -> str:
         for key, deff in STRING_VARS.items():
@@ -138,3 +155,4 @@ class MSFSSource(SimSource):
                 pass
         self.sm = None
         self.requests = {}
+        self.traffic_reader = None

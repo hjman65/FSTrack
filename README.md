@@ -39,6 +39,31 @@ to switch maps and overlays on and off. FSTrack remembers your choices.
 | Terrain   | OpenTopoMap                                                           |
 | Satellite | Esri World Imagery                                                    |
 
+**Traffic**
+
+There are two traffic overlays, each with its own switch in the layers menu. Turn on either one or
+both. If you fly on VATSIM, its pilots usually appear in your sim as well, so you may see them in
+both layers.
+
+The **Sim traffic** overlay (amber) is on by default. It shows the other aircraft in your sim, within about 100 nm: AI traffic,
+multiplayer pilots, and traffic that add-ons put into the sim, such as SayIntentions.AI traffic
+and Skynet pilots. Each aircraft is labelled with its callsign and altitude. Labels hide when you
+zoom out. Click an aircraft for its type, registration, speed and vertical speed. Positions update
+once a second.
+
+- **MSFS:** every aircraft and helicopter within 108 nm, through SimConnect. The callsign is
+  the one MSFS shows above the aircraft: airline and flight number, or else the ATC ID.
+- **X-Plane:** up to 24 aircraft from X-Plane's TCAS traffic list, which AI traffic and
+  traffic plugins fill in.
+
+FSTrack reads this traffic from your own sim, not from the internet.
+
+The **VATSIM pilots** overlay (green) is off by default. It shows everyone connected to
+[VATSIM](https://vatsim.net) in the area you're viewing, from VATSIM's public data feed. It works
+without a sim running. Click a pilot for their aircraft type, departure and arrival, flight rules,
+speed and squawk. FSTrack fetches the feed at most every 15 seconds, which is how often VATSIM
+updates it, and only while this overlay is on. Pilots' names and VATSIM IDs are not shown.
+
 **Live weather overlays**
 
 - **Weather radar** from [RainViewer](https://www.rainviewer.com), updated every 5 minutes. Free

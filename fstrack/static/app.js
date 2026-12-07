@@ -156,6 +156,7 @@ function render(s) {
 
   if (t) updatePlane(t, f);
   else if (planeMarker) { map.removeLayer(planeMarker); planeMarker = null; }
+  renderTraffic(s.traffic);
 
   for (const e of s.events) {
     if (lastEventSeq !== null && e.seq > lastEventSeq) onEvent(e.event);
@@ -763,6 +764,118 @@ function renderLegend() {
   $("wx-legend").classList.toggle("hidden", !parts.length);
 }
 
+// ----------------------------------------------------------------- traffic
+// Two independent layers: aircraft in the sim (AI, multiplayer, SayIntentions / Skynet), sent
+// with each live snapshot, and VATSIM pilots, fetched from VATSIM's feed while the layer is on.
+function aircraftIcon(color) {
+  return L.divIcon({
+    className: "", iconSize: [24, 24], iconAnchor: [12, 12],
+    html: PLANE_SVG.replace('class="plane"', 'class="traffic-plane"').replace(/width="34" height="34"/, 'width="24" height="24"')
+      .replace("#38bdf8", color),
+  });
+}
+function trafficAlt(a) {
+  if (a.on_ground) return "GND";
+  return a.alt_ft >= 18000 ? `FL${String(Math.round(a.alt_ft / 100)).padStart(3, "0")}` : `${fmtInt(Math.round(a.alt_ft / 100) * 100)} ft`;
+}
+function speedLine(a, extra = []) {
+  return [
+    trafficAlt(a),
+    a.ground_speed_kt != null && !a.on_ground ? `${fmtInt(a.ground_speed_kt)} kt` : "",
+    a.vs_fpm != null && Math.abs(a.vs_fpm) >= 100 ? `${a.vs_fpm > 0 ? "+" : ""}${fmtInt(a.vs_fpm)} fpm` : "",
+    ...extra,
+  ].filter(Boolean).join(" · ");
+}
+function simTrafficDetails(a) {
+  return [
+    `<b>${esc(a.callsign || a.atc_id || "Unknown")}</b>`,
+    [a.type, a.atc_id !== a.callsign ? a.atc_id : ""].filter(Boolean).map(esc).join(" · "),
+    a.title ? `<span class="muted">${esc(a.title)}</span>` : "",
+    speedLine(a),
+  ].filter(Boolean).join("<br>");
+}
+function vatsimDetails(a) {
+  const route = a.departure || a.arrival ? `${esc(a.departure || "????")} → ${esc(a.arrival || "????")}` : "No flight plan";
+  return [
+    `<b>${esc(a.callsign)}</b> <span class="muted">VATSIM</span>`,
+    [esc(a.type), route, esc(a.rules)].filter(Boolean).join(" · "),
+    speedLine(a, [a.squawk ? `squawk ${esc(a.squawk)}` : ""]),
+  ].filter(Boolean).join("<br>");
+}
+
+// Keeps one marker per aircraft id in `layer`, moving existing ones instead of redrawing.
+function trafficRenderer(layer, icon, labelClass, details) {
+  const markers = new Map();
+  return {
+    clear() { layer.clearLayers(); markers.clear(); },
+    render(list) {
+      if (!map.hasLayer(layer)) return;
+      const seen = new Set();
+      for (const a of list || []) {
+        seen.add(a.id);
+        const label = `${esc(a.callsign || a.type || "")} ${trafficAlt(a)}`;
+        let m = markers.get(a.id);
+        if (!m) {
+          m = L.marker([a.lat, a.lon], { icon, keyboard: false }).addTo(layer);
+          m.bindTooltip(label, { permanent: true, direction: "right", offset: [10, 0], className: `traffic-label ${labelClass}` });
+          m.bindPopup("");
+          markers.set(a.id, m);
+        } else {
+          m.setLatLng([a.lat, a.lon]);
+          if (m.getTooltip().getContent() !== label) m.setTooltipContent(label);
+        }
+        m.getPopup().setContent(details(a));
+        const svg = m.getElement()?.querySelector("svg");
+        if (svg) svg.style.transform = `rotate(${a.heading}deg)`;
+      }
+      for (const [id, m] of markers) {
+        if (!seen.has(id)) { layer.removeLayer(m); markers.delete(id); }
+      }
+    },
+  };
+}
+
+const trafficLayer = L.layerGroup();
+const simTraffic = trafficRenderer(trafficLayer, aircraftIcon("#fbbf24"), "", simTrafficDetails);
+function renderTraffic(list) { simTraffic.render(list); }
+
+const vatsimLayer = L.layerGroup();
+const vatsimTraffic = trafficRenderer(vatsimLayer, aircraftIcon("#4ade80"), "vatsim", vatsimDetails);
+let vatsimTimer = null;
+async function refreshVatsim() {
+  if (!map.hasLayer(vatsimLayer)) return;
+  const b = map.getBounds().pad(0.25);
+  const q = new URLSearchParams({ south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() });
+  try {
+    const r = await fetch(`api/vatsim?${q}`);
+    if (!r.ok) throw new Error();
+    const d = await r.json();
+    // On VATSIM you're in the feed too: don't draw yourself under your own aircraft.
+    const me = lastSnapshot?.telemetry;
+    const pilots = me ? d.pilots.filter((p) => !(map.distance([p.lat, p.lon], [me.lat, me.lon]) < 1000
+      && Math.abs(p.alt_ft - me.alt_ft) < 500)) : d.pilots;
+    vatsimTraffic.render(pilots);
+    setMapStatus("vatsim", d.total > d.pilots.length ? `VATSIM: showing ${d.pilots.length} of ${d.total}, zoom in for all` : null);
+  } catch {
+    setMapStatus("vatsim", "VATSIM unavailable");
+  }
+}
+onMapMoved(refreshVatsim, 1500);
+
+map.on("overlayadd overlayremove", (e) => {
+  const on = e.type === "overlayadd";
+  if (e.layer === trafficLayer) {
+    simTraffic.clear();
+    if (on) simTraffic.render(lastSnapshot?.traffic);
+  } else if (e.layer === vatsimLayer) {
+    vatsimTraffic.clear();
+    clearInterval(vatsimTimer);
+    if (on) { refreshVatsim(); vatsimTimer = setInterval(refreshVatsim, 15e3); } else setMapStatus("vatsim", null);
+  }
+});
+
+addOverlay(trafficLayer, "Sim traffic", true);
+addOverlay(vatsimLayer, "VATSIM pilots", false);
 addOverlay(radarGroup, "Weather radar", false);
 addOverlay(metarLayer, "METARs (flight category)", false);
 addOverlay(sigmetLayer, "SIGMETs / AIRMETs", false);
@@ -932,7 +1045,7 @@ addOverlay(diagramLayer, "Airport diagrams", true);
 onMapMoved(refreshDiagrams, 500);
 
 // Overlays switched on in a previous session were added before their handlers existed: start them now.
-for (const layer of [radarGroup, metarLayer, sigmetLayer]) {
+for (const layer of [radarGroup, metarLayer, sigmetLayer, vatsimLayer]) {
   if (map.hasLayer(layer)) map.fire("overlayadd", { layer, name: "" });
 }
 

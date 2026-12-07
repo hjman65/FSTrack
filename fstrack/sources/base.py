@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from ..models import Telemetry
+from ..models import Telemetry, TrafficAircraft
 
 
 class SimSource(ABC):
@@ -25,3 +25,11 @@ class SimSource(ABC):
     @abstractmethod
     def close(self) -> None:
         """Release the connection. Safe to call more than once."""
+
+    def traffic(self) -> list[TrafficAircraft] | None:
+        """Other aircraft in the sim, or None if this sim can't report them.
+
+        Called about once a second while connected. Must not raise ConnectionError for
+        traffic problems: losing traffic should never drop the connection.
+        """
+        return None
