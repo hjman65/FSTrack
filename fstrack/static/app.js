@@ -431,6 +431,7 @@ async function loadPlan(id) {
   if (!r.ok || loadedPlanId !== id) return;
   currentPlan = await r.json();
   drawRoute(currentPlan.fixes, planLayer, { labels: true });
+  preloadDiagrams(currentPlan.origin?.icao, currentPlan.destination?.icao, currentPlan.alternate?.icao);
   if (view === "plan") renderPlanView(true);
 }
 
@@ -767,13 +768,6 @@ function renderLegend() {
 // ----------------------------------------------------------------- traffic
 // Two independent layers: aircraft in the sim (AI, multiplayer, SayIntentions / Skynet), sent
 // with each live snapshot, and VATSIM pilots, fetched from VATSIM's feed while the layer is on.
-function aircraftIcon(color) {
-  return L.divIcon({
-    className: "", iconSize: [24, 24], iconAnchor: [12, 12],
-    html: PLANE_SVG.replace('class="plane"', 'class="traffic-plane"').replace(/width="34" height="34"/, 'width="24" height="24"')
-      .replace("#38bdf8", color),
-  });
-}
 function trafficAlt(a) {
   if (a.on_ground) return "GND";
   return a.alt_ft >= 18000 ? `FL${String(Math.round(a.alt_ft / 100)).padStart(3, "0")}` : `${fmtInt(Math.round(a.alt_ft / 100) * 100)} ft`;
@@ -804,45 +798,113 @@ function vatsimDetails(a) {
   ].filter(Boolean).join("<br>");
 }
 
-// Keeps one marker per aircraft id in `layer`, moving existing ones instead of redrawing.
-function trafficRenderer(layer, icon, labelClass, details) {
-  const markers = new Map();
+// All traffic is drawn on one canvas: a thousand VATSIM pilots as separate map markers (each
+// with a label) meant thousands of page elements to move on every zoom, which made the map
+// stutter. The canvas ignores the mouse, so it never blocks clicks or hovers on layers under
+// it; clicks are matched to the nearest aircraft instead.
+map.createPane("traffic").style.zIndex = 620;  // above markers, below tooltips and popups
+map.getPane("traffic").style.pointerEvents = "none";
+const PLANE_PATH = new Path2D("M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z");
+const MONO = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim() || "monospace";
+const TRAFFIC_LABEL_MIN_ZOOM = 7;
+const HIT_PX = 14;
+
+const TrafficCanvas = L.Canvas.extend({
+  initialize(options) {
+    L.Canvas.prototype.initialize.call(this, options);
+    this._sets = new Map();  // name -> { list, style }
+    this._hits = [];
+  },
+  setData(name, list, style) {
+    if (list) this._sets.set(name, { list, style }); else this._sets.delete(name);
+    if (this._map) this._redrawRequest = this._redrawRequest || L.Util.requestAnimFrame(this._redraw, this);
+  },
+  _draw() {
+    const ctx = this._ctx, map = this._map, b = this._bounds;
+    if (!ctx || !b) return;
+    const labels = map.getZoom() >= TRAFFIC_LABEL_MIN_ZOOM;
+    const taken = [];  // label boxes already drawn, to skip overlapping ones
+    this._hits = [];
+    ctx.save();
+    ctx.font = `600 11px ${MONO}`;
+    ctx.textBaseline = "middle";
+    ctx.lineJoin = "round";
+    for (const { list, style } of this._sets.values()) {
+      for (const a of list) {
+        const pt = map.latLngToLayerPoint([a.lat, a.lon]);
+        if (pt.x < b.min.x - 20 || pt.y < b.min.y - 20 || pt.x > b.max.x + 20 || pt.y > b.max.y + 20) continue;
+        this._hits.push({ x: pt.x, y: pt.y, a, style });
+        ctx.save();
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate((a.heading * Math.PI) / 180);
+        ctx.translate(-11, -12);  // the path's centre in its 24 x 24 box
+        ctx.fillStyle = style.color;
+        ctx.strokeStyle = "#0b1220";
+        ctx.lineWidth = 1;
+        ctx.fill(PLANE_PATH);
+        ctx.stroke(PLANE_PATH);
+        ctx.restore();
+        if (!labels) continue;
+        const text = `${a.callsign || a.type || ""} ${trafficAlt(a)}`.trim();
+        const w = ctx.measureText(text).width, x = pt.x + 13, y = pt.y;
+        if (taken.some((r) => x < r.x + r.w && x + w > r.x && y - 7 < r.y + 14 && y + 7 > r.y)) continue;
+        taken.push({ x, y: y - 7, w });
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+        ctx.strokeText(text, x, y);
+        ctx.fillStyle = style.labelColor;
+        ctx.fillText(text, x, y);
+      }
+    }
+    ctx.restore();
+  },
+  nearest(layerPoint) {
+    let best = null, bestD = HIT_PX * HIT_PX;
+    for (const h of this._hits) {
+      const d = (h.x - layerPoint.x) ** 2 + (h.y - layerPoint.y) ** 2;
+      if (d <= bestD) { best = h; bestD = d; }
+    }
+    return best;
+  },
+});
+const trafficCanvas = new TrafficCanvas({ pane: "traffic", padding: 0.2 }).addTo(map);
+trafficCanvas.getPane().firstChild?.style.setProperty("pointer-events", "none");
+let trafficPopup = null;  // { id, details } of the aircraft whose popup is open
+map.on("click", (e) => {
+  const h = trafficCanvas.nearest(e.layerPoint);
+  if (!h) return;
+  trafficPopup = { id: h.a.id, details: h.style.details };
+  L.popup({ offset: [0, -8] }).setLatLng([h.a.lat, h.a.lon]).setContent(h.style.details(h.a)).openOn(map);
+});
+map.on("popupclose", () => { trafficPopup = null; });
+map.on("mousemove", (e) => {
+  map.getContainer().classList.toggle("over-traffic", !!trafficCanvas.nearest(e.layerPoint));
+});
+
+// Same interface for both traffic layers; `layer` is the (empty) layer the layers menu toggles.
+function trafficRenderer(layer, color, labelColor, details) {
+  const name = `traffic-${color}`;
   return {
-    clear() { layer.clearLayers(); markers.clear(); },
+    clear() { trafficCanvas.setData(name, null); },
     render(list) {
       if (!map.hasLayer(layer)) return;
-      const seen = new Set();
-      for (const a of list || []) {
-        seen.add(a.id);
-        const label = `${esc(a.callsign || a.type || "")} ${trafficAlt(a)}`;
-        let m = markers.get(a.id);
-        if (!m) {
-          m = L.marker([a.lat, a.lon], { icon, keyboard: false }).addTo(layer);
-          m.bindTooltip(label, { permanent: true, direction: "right", offset: [10, 0], className: `traffic-label ${labelClass}` });
-          m.bindPopup("");
-          markers.set(a.id, m);
-        } else {
-          m.setLatLng([a.lat, a.lon]);
-          if (m.getTooltip().getContent() !== label) m.setTooltipContent(label);
-        }
-        m.getPopup().setContent(details(a));
-        const svg = m.getElement()?.querySelector("svg");
-        if (svg) svg.style.transform = `rotate(${a.heading}deg)`;
-      }
-      for (const [id, m] of markers) {
-        if (!seen.has(id)) { layer.removeLayer(m); markers.delete(id); }
+      trafficCanvas.setData(name, list || [], { color, labelColor, details });
+      if (trafficPopup && trafficPopup.details === details) {  // keep an open popup up to date
+        const a = (list || []).find((x) => x.id === trafficPopup.id);
+        const pop = map._popup;
+        if (a && pop && map.hasLayer(pop)) pop.setLatLng([a.lat, a.lon]).setContent(details(a));
       }
     },
   };
 }
 
 const trafficLayer = L.layerGroup();
-const simTraffic = trafficRenderer(trafficLayer, aircraftIcon("#fbbf24"), "", simTrafficDetails);
+const simTraffic = trafficRenderer(trafficLayer, "#fbbf24", "#fde68a", simTrafficDetails);
 function renderTraffic(list) { simTraffic.render(list); }
 
 const VATSIM_ATTR = 'Traffic &amp; ATC: <a href="https://vatsim.net">VATSIM</a>';
 const vatsimLayer = L.layerGroup([], { attribution: VATSIM_ATTR });
-const vatsimTraffic = trafficRenderer(vatsimLayer, aircraftIcon("#4ade80"), "vatsim", vatsimDetails);
+const vatsimTraffic = trafficRenderer(vatsimLayer, "#4ade80", "#bbf7d0", vatsimDetails);
 let vatsimTimer = null;
 async function refreshVatsim() {
   if (!map.hasLayer(vatsimLayer)) return;
@@ -993,7 +1055,9 @@ map.on("overlayadd overlayremove", (e) => {
 // -------------------------------------------------------- airport diagrams
 map.createPane("diagram").style.zIndex = 350;  // under the route, runways and markers
 const diagramRenderer = L.canvas({ pane: "diagram", padding: 0.3 });
-const diagramLayer = L.layerGroup();
+const diagramLayer = L.layerGroup([], {
+  attribution: 'Diagrams: <a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a>',
+});
 const diagrams = new Map();  // ident -> "loading" | "failed" | built layers
 const DIAGRAM_MIN_ZOOM = 13;
 
@@ -1087,22 +1151,66 @@ function styleDiagram(d) {
   }));
 }
 
+// Rebuilding a big airport means thousands of shapes and hundreds of labels, so the layer is
+// only rebuilt when the airports or the detail level change, and restyled when the zoom does,
+// not after every pan.
+let diagramShownKey = "", diagramStyledZoom = null;
 function showDiagrams(idents) {
-  diagramLayer.clearLayers();
   const z = map.getZoom();
-  for (const id of idents) {
-    const d = diagrams.get(id);
-    if (!d || typeof d === "string") continue;
-    styleDiagram(d);
-    for (const l of [d.surfaces, d.pavement, d.centerlines]) diagramLayer.addLayer(l);
-    if (z >= 15) diagramLayer.addLayer(d.holds).addLayer(d.stands).addLayer(d.twyLabels);
-    if (z >= 16) diagramLayer.addLayer(d.standLabels).addLayer(d.termLabels);
+  const ready = idents.filter((id) => typeof diagrams.get(id) === "object");
+  const key = `${ready.join(",")}|${z >= 16 ? 2 : z >= 15 ? 1 : 0}`;
+  if (key !== diagramShownKey) {
+    diagramShownKey = key;
+    diagramStyledZoom = null;
+    diagramLayer.clearLayers();
+    for (const id of ready) {
+      const d = diagrams.get(id);
+      for (const l of [d.surfaces, d.pavement, d.centerlines]) diagramLayer.addLayer(l);
+      if (z >= 15) diagramLayer.addLayer(d.holds).addLayer(d.stands).addLayer(d.twyLabels);
+      if (z >= 16) diagramLayer.addLayer(d.standLabels).addLayer(d.termLabels);
+    }
   }
+  if (z !== diagramStyledZoom) {  // taxiway widths are in metres, so they change with zoom
+    diagramStyledZoom = z;
+    for (const id of ready) styleDiagram(diagrams.get(id));
+  }
+}
+function clearDiagrams() {
+  diagramLayer.clearLayers();
+  diagramShownKey = "";
+}
+
+// Fetch one airport's diagram. A "basic" one (from map tiles) is checked again later: by
+// then FSTrack may have the full one, with hold-short lines and stands, from Overpass.
+const DIAGRAM_RECHECK_MS = 2 * 60e3;
+function loadDiagram(id) {
+  const previous = diagrams.get(id);
+  if (typeof previous !== "object") diagrams.set(id, "loading");
+  else previous.checking = true;
+  return fetch(`api/airports/${encodeURIComponent(id)}/diagram`)
+    .then(async (r) => {
+      if (!r.ok) throw new Error((await r.json()).detail);
+      const gj = await r.json();
+      if (typeof previous === "object" && gj.detail === "basic") {  // still basic: keep what's drawn
+        previous.checking = false;
+        previous.loadedAt = Date.now();
+        return;
+      }
+      diagrams.set(id, Object.assign(buildDiagram(gj), { detail: gj.detail, loadedAt: Date.now() }));
+      diagramShownKey = "";  // redraw with the new data
+    })
+    .catch(() => {
+      if (typeof previous === "object") { previous.checking = false; previous.loadedAt = Date.now(); return; }
+      diagrams.set(id, "failed");
+      setTimeout(() => diagrams.delete(id), 3 * 60e3);  // allow a retry later
+      setMapStatus("diagram", `${id} diagram unavailable`);
+      setTimeout(() => setMapStatus("diagram", null), 5000);
+    });
 }
 
 async function refreshDiagrams() {
   if (!map.hasLayer(diagramLayer) || map.getZoom() < DIAGRAM_MIN_ZOOM) {
-    diagramLayer.clearLayers();
+    clearDiagrams();
     setMapStatus("diagram", null);
     return;
   }
@@ -1113,23 +1221,19 @@ async function refreshDiagrams() {
   const idents = near.map((a) => a.ident);
   showDiagrams(idents);
   for (const id of idents) {
-    if (diagrams.has(id)) continue;
-    diagrams.set(id, "loading");
-    setMapStatus("diagram", `Loading ${id} airport diagram from OpenStreetMap (the first time can take up to a minute)…`);
-    fetch(`api/airports/${encodeURIComponent(id)}/diagram`)
-      .then(async (r) => {
-        if (!r.ok) throw new Error((await r.json()).detail);
-        diagrams.set(id, buildDiagram(await r.json()));
-        setMapStatus("diagram", null);
-      })
-      .catch((e) => {
-        diagrams.set(id, "failed");
-        setTimeout(() => diagrams.delete(id), 3 * 60e3);  // allow a retry later
-        setMapStatus("diagram", `${id} diagram unavailable`);
-        setTimeout(() => setMapStatus("diagram", null), 5000);
-      })
-      .finally(() => refreshDiagrams());
+    const d = diagrams.get(id);
+    const recheck = typeof d === "object" && d.detail === "basic" && !d.checking && Date.now() - d.loadedAt > DIAGRAM_RECHECK_MS;
+    if (d && !recheck) continue;
+    if (!d) setMapStatus("diagram", `Loading ${id} airport diagram…`);
+    loadDiagram(id).finally(() => {
+      if (![...diagrams.values()].includes("loading")) setMapStatus("diagram", null);
+      refreshDiagrams();
+    });
   }
+}
+// Diagrams for the flight plan's airports are fetched ahead, so they're ready on arrival.
+function preloadDiagrams(...idents) {
+  for (const id of idents) if (id) fetch(`api/airports/${encodeURIComponent(id)}/diagram`).catch(() => {});
 }
 addOverlay(diagramLayer, "Airport diagrams", true);
 onMapMoved(refreshDiagrams, 500);

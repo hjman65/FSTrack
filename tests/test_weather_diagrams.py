@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -113,29 +115,68 @@ def airports(tmp_path):
     return db
 
 
-def test_diagram_store_caches_and_backs_off(tmp_path, airports):
+class FakeTiles:
+    """Stands in for OpenFreeMap: one taxiway line wherever it's asked."""
+
+    def __init__(self, fail=False):
+        self.calls, self.fail = [], fail
+
+    def features(self, south, west, north, east):
+        self.calls.append((south, west, north, east))
+        if self.fail:
+            raise DiagramError("map tiles unavailable: offline")
+        return [{"type": "Feature", "properties": {"kind": "taxiway", "ref": "B", "name": None, "width": None},
+                 "geometry": {"type": "LineString", "coordinates": [[west, south], [east, north]]}}]
+
+
+def test_diagram_store_basic_at_once_then_full(tmp_path, airports):
     queries = []
 
     def fetch(q):
         queries.append(q)
         return OSM
 
-    st = DiagramStore(tmp_path / "diagrams", airports, fetch=fetch)
-    assert st.get("ksea")["airport"] == "KSEA"
-    assert st.get("KSEA")["features"]  # second call comes from the disk cache
+    tiles = FakeTiles()
+    st = DiagramStore(tmp_path / "diagrams", airports, fetch=fetch, tiles=tiles, background=False)
+    first = st.get("ksea")
+    assert first["airport"] == "KSEA" and first["detail"] == "basic" and len(first["features"]) == 1
+    assert "OpenFreeMap" in first["attribution"]
+    s, w, n, e = tiles.calls[0]
+    assert s < 47.4502 < n and w < -122.3088 < e
+    assert st.get("KSEA")["detail"] == "basic" and len(tiles.calls) == 1  # from the disk cache
+    assert queries == []  # Overpass is only asked in the background
+    st.run_upgrades()
     assert len(queries) == 1 and '"aeroway"' in queries[0]
+    full = st.get("KSEA")
+    assert full["detail"] == "full" and len(full["features"]) == 4
+    assert not (tmp_path / "diagrams" / "KSEA.basic.geojson").exists()
+    st.run_upgrades()
+    assert len(queries) == 1  # nothing left to upgrade
     with pytest.raises(DiagramError, match="unknown"):
         st.get("ZZZZ")
 
+
+def test_diagram_store_backs_off_and_falls_back(tmp_path, airports):
+    queries = []
+
     def down(q):
+        queries.append(q)
         raise DiagramError("OpenStreetMap data unavailable: 504")
 
-    st2 = DiagramStore(tmp_path / "other", airports, fetch=down)
-    with pytest.raises(DiagramError):
-        st2.get("KBFI")
-    st2._fetch = fetch
-    with pytest.raises(DiagramError, match="later"):  # recent failure: don't retry yet
-        st2.get("KBFI")
+    st = DiagramStore(tmp_path / "d", airports, fetch=down, tiles=FakeTiles(), background=False)
+    assert st.get("KBFI")["detail"] == "basic"
+    st.run_upgrades()
+    assert st.get("KBFI")["detail"] == "basic"  # the basic diagram stays when Overpass fails
+    st.run_upgrades()
+    assert len(queries) == 1  # recent failure: don't retry yet
+
+    # Tiles down too: an out-of-date copy beats nothing; with no copy at all, it's an error.
+    offline = DiagramStore(tmp_path / "d", airports, fetch=down, tiles=FakeTiles(fail=True), background=False)
+    basic = tmp_path / "d" / "KBFI.basic.geojson"
+    os.utime(basic, (0, 0))
+    assert offline.get("KBFI")["detail"] == "basic"
+    with pytest.raises(DiagramError, match="tiles"):
+        offline.get("KSEA")
 
 
 def test_airports_in_box(airports):
@@ -147,7 +188,8 @@ def test_api(tmp_path, airports):
     calls = []
     app = create_app(TrackerService([], FlightTracker(logbook)), logbook, airports=airports,
                      weather=Weather(fake_get(calls)),
-                     diagrams=DiagramStore(tmp_path / "d", airports, fetch=lambda q: OSM))
+                     diagrams=(store := DiagramStore(tmp_path / "d", airports, fetch=lambda q: OSM, tiles=FakeTiles(),
+                                                     background=False)))
     c = TestClient(app)
     assert c.get("/api/wx/radar").json()["host"].startswith("https://")
     assert c.get("/api/wx/metars", params={"south": 47, "west": -123, "north": 48, "east": -122}).json()[0]["icaoId"] == "KSEA"
@@ -155,6 +197,8 @@ def test_api(tmp_path, airports):
     assert len(c.get("/api/wx/sigmets").json()["features"]) == 1
     near = c.get("/api/diagrams", params={"south": 47.3, "west": -122.5, "north": 47.6, "east": -122.1}).json()
     assert [a["ident"] for a in near] == ["KSEA", "KBFI"]
+    assert c.get("/api/airports/KSEA/diagram").json()["detail"] == "basic"
+    store.run_upgrades()
     assert len(c.get("/api/airports/KSEA/diagram").json()["features"]) == 4
     assert c.get("/api/airports/ZZZZ/diagram").status_code == 404
 

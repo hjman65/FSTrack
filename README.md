@@ -106,8 +106,14 @@ When you zoom in on an airport (zoom 13 and closer), FSTrack draws its diagram f
 - hold-short lines
 - gate and stand numbers, from zoom 16
 
-The first time you view an airport, its diagram can take up to a minute to download from
-OpenStreetMap's servers. After that it's cached for 30 days.
+A basic diagram (aprons, taxiways with their names, gate numbers) appears within about a second,
+from [OpenFreeMap](https://openfreemap.org)'s map tiles. Meanwhile FSTrack fetches the full diagram,
+with terminals, hold-short lines and stands, from OpenStreetMap's Overpass servers in the background.
+These servers are often busy, so this can take a few minutes. The map switches to the full diagram
+once it arrives. Diagrams are cached for 30 days.
+
+Diagrams for your SimBrief departure, destination and alternate are fetched as soon as you import
+the plan, so they're ready when you get there.
 
 How much detail you see depends on how well that airport is mapped in OpenStreetMap. Big airports
 are usually very detailed.
