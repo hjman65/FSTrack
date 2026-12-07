@@ -92,6 +92,10 @@ def run_window(url: str, data_dir: Path, title: str = "FSTrack") -> None:
         except Exception as exc:  # noqa: BLE001 - never block closing the window
             log.debug("Couldn't save window size: %s", exc)
 
+    def on_loaded(*_):
+        log.info("Window opened")
+
+    window.events.loaded += on_loaded
     window.events.closing += remember_geometry
     # private_mode=False + storage_path keep the page's saved settings (map style,
     # overlays) between runs, like a normal browser profile.
