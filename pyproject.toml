@@ -13,6 +13,7 @@ dependencies = [
     "uvicorn>=0.29",
     "websockets>=12",
     "SimConnect>=0.4.26; platform_system == 'Windows'",
+    "pywebview>=5.3; platform_system == 'Windows'",
 ]
 
 [project.optional-dependencies]
@@ -28,4 +29,4 @@ version = { attr = "fstrack.__version__" }
 include = ["fstrack*"]
 
 [tool.setuptools.package-data]
-fstrack = ["static/*"]
+fstrack = ["static/*", "static/vendor/leaflet/*", "static/vendor/leaflet/images/*"]

@@ -395,6 +395,7 @@ $("settings-form").addEventListener("submit", async (e) => {
   setTimeout(() => ($("set-saved").textContent = ""), 2000);
 });
 $("set-check").addEventListener("click", () => $("version").click());
+$("set-datadir").addEventListener("click", () => window.pywebview.api.open_data_dir());
 
 // ----------------------------------------------------------- flight plan
 let currentPlan = null;
@@ -457,7 +458,12 @@ $("sb-import").addEventListener("click", async () => {
 });
 
 $("sb-new").addEventListener("click", async () => {
-  // Open the window first: browsers block pop-ups opened after an await.
+  if (inDesktopApp()) {
+    const { url } = await (await fetch("api/simbrief/dispatch")).json();
+    openExternal(url);
+    return;
+  }
+  // In a browser, open the tab first: browsers block pop-ups opened after an await.
   const w = window.open("about:blank", "_blank");
   const { url } = await (await fetch("api/simbrief/dispatch")).json();
   if (w) { w.opener = null; w.location = url; } else location.href = url;
@@ -926,6 +932,24 @@ onMapMoved(refreshDiagrams, 500);
 for (const layer of [radarGroup, metarLayer, sigmetLayer]) {
   if (map.hasLayer(layer)) map.fire("overlayadd", { layer, name: "" });
 }
+
+// ------------------------------------------------------------ desktop app
+// In FSTrack's own window (pywebview), web links open in the user's normal browser.
+const inDesktopApp = () => !!window.pywebview?.api?.open_url;
+function openExternal(url) {
+  if (inDesktopApp()) window.pywebview.api.open_url(url);
+  else window.open(url, "_blank", "noopener");
+}
+document.addEventListener("click", (e) => {
+  const a = e.target instanceof Element ? e.target.closest("a[href]") : null;
+  if (!a || !inDesktopApp()) return;
+  const url = new URL(a.getAttribute("href"), location.href);
+  if (url.origin !== location.origin) { e.preventDefault(); openExternal(url.href); }
+});
+window.addEventListener("pywebviewready", () => {
+  document.body.classList.add("desktop-app");
+  $("set-datadir").classList.remove("hidden");
+});
 
 loadSettings();
 connect();

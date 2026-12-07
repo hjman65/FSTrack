@@ -5,7 +5,7 @@ A live moving map and automatic logbook for flight simulators.
 - **Microsoft Flight Simulator 2020 / 2024**, through SimConnect
 - **X-Plane 12** (and 11), through X-Plane's built-in UDP data output. No plugin is needed.
 
-FSTrack runs on the same PC as your sim and opens a map in your browser. While you fly it shows
+FSTrack is a desktop app that runs on the same PC as your sim. While you fly it shows
 your aircraft, its trail and live instruments. It also records each flight in your logbook on its own.
 
 ## Features
@@ -91,8 +91,16 @@ At zoom level 11 and closer, the map also draws runways for every airport, using
 ## Download (Windows)
 
 Download **FSTrack.exe** from the [Releases page](https://github.com/hjman65/FSTrack/releases) and
-double-click it. You don't need to install Python. A console window shows the status, and your
-browser opens the map. Close the console window to stop FSTrack.
+double-click it. You don't need to install Python. FSTrack opens in its own window; close the
+window to stop it. If you start it again while it's already running, it opens another window on
+the running copy.
+
+The window uses Microsoft Edge WebView2, which comes with Windows 10 and 11. If it's missing,
+FSTrack opens the map in your browser instead. You can get WebView2 from
+<https://developer.microsoft.com/microsoft-edge/webview2/>.
+
+FSTrack writes a log to `%LOCALAPPDATA%\FSTrack\fstrack.log`. **Settings → Open data folder** takes
+you there, along with your logbook.
 
 Windows SmartScreen may warn about an unrecognised app, because the exe isn't code-signed.
 Click **More info → Run anyway**.
@@ -107,7 +115,7 @@ Click **More info → Run anyway**.
    fstrack
    ```
 
-3. Your browser opens at <http://localhost:8787>. Start MSFS or X-Plane. FSTrack finds whichever sim
+3. The FSTrack window opens. Start MSFS or X-Plane. FSTrack finds whichever sim
    is running and connects to it on its own.
 
 To try FSTrack without a sim, run `fstrack --sim demo`. It flies a sped-up Seattle → Portland hop.
@@ -126,8 +134,13 @@ which comes with `SimConnect.dll`.
 
 ```text
 fstrack [--sim auto|msfs|xplane|demo] [--port 8787] [--host 127.0.0.1]
-        [--xplane-host HOST] [--xplane-port 49000] [--data-dir DIR] [--no-browser]
+        [--xplane-host HOST] [--xplane-port 49000] [--data-dir DIR]
+        [--browser | --no-window] [-v]
 ```
+
+- `--browser` opens the map in your web browser instead of the app window.
+- `--no-window` only runs the server, with no window or browser. Open <http://localhost:8787>
+  yourself.
 
 - `--host 0.0.0.0` lets you open the map from a tablet or phone on your network, at
   `http://<pc-ip>:8787`.

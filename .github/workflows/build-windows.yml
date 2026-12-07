@@ -38,11 +38,10 @@ jobs:
       - name: Build FSTrack.exe
         run: pyinstaller --noconfirm --clean packaging/fstrack.spec
 
-      - name: Smoke test the exe
+      - name: Smoke test the exe (server)
         shell: pwsh
         run: |
-          $p = Start-Process dist\FSTrack.exe -ArgumentList "--sim demo --no-browser --data-dir smoke-data" `
-               -RedirectStandardError smoke.log -RedirectStandardOutput smoke.out -PassThru
+          $p = Start-Process dist\FSTrack.exe -ArgumentList "--sim demo --no-window --no-update-check --data-dir smoke-data" -PassThru
           $ok = $false
           for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
             Start-Sleep -Seconds 1
@@ -50,15 +49,36 @@ jobs:
               $s = Invoke-RestMethod http://127.0.0.1:8787/api/status
               $page = Invoke-WebRequest http://127.0.0.1:8787/ -UseBasicParsing
               $js = Invoke-WebRequest http://127.0.0.1:8787/static/app.js -UseBasicParsing
-              $ok = $s.connected -and $page.Content.Contains("FSTrack") -and $js.StatusCode -eq 200
+              $leaflet = Invoke-WebRequest http://127.0.0.1:8787/static/vendor/leaflet/leaflet.js -UseBasicParsing
+              $ok = $s.connected -and $page.Content.Contains("FSTrack") -and $js.StatusCode -eq 200 -and $leaflet.StatusCode -eq 200
             } catch {}
           }
           Stop-Process -Id $p.Id -Force
-          Get-Content smoke.log
+          Get-Content smoke-data\fstrack.log
           if (-not $ok) { throw "FSTrack.exe did not serve the map" }
-          if (-not (Select-String -Path smoke.log -Pattern "MSFS support: available" -Quiet)) {
+          if (-not (Select-String -Path smoke-data\fstrack.log -Pattern "MSFS support: available" -Quiet)) {
             throw "SimConnect was not bundled into FSTrack.exe"
           }
+          if (-not (Select-String -Path smoke-data\fstrack.log -Pattern "Window support: available" -Quiet)) {
+            throw "pywebview was not bundled into FSTrack.exe"
+          }
+
+      - name: Smoke test the exe (app window)
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\FSTrack.exe -ArgumentList "--sim demo --no-update-check --data-dir window-data" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+            Start-Sleep -Seconds 1
+            try { $ok = (Invoke-RestMethod http://127.0.0.1:8787/api/status).connected } catch {}
+          }
+          Start-Sleep -Seconds 10  # give the window time to open (or fail)
+          $alive = -not $p.HasExited
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Get-Content window-data\fstrack.log
+          if (-not $ok) { throw "FSTrack.exe (window mode) did not start its server" }
+          if (Select-String -Path window-data\fstrack.log -Pattern "crashed|Traceback" -Quiet) { throw "FSTrack.exe window mode crashed" }
+          if (-not $alive) { throw "FSTrack.exe exited on its own: the window probably failed to open" }
 
       - uses: actions/upload-artifact@v4
         with:
