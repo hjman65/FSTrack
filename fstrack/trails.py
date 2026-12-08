@@ -8,13 +8,16 @@ off, when the VATSIM layer was switched on.
 
 Each point carries the time the aircraft was there, so a map drawing an aircraft a little in the
 past (VATSIM pilots, moved along their path between feeds) can leave out the points it hasn't
-reached yet. Points are kept compactly (VATSIM has ~1500 pilots online) and at most max_points per aircraft:
-when a trail fills up, every other point is dropped, so a long flight keeps its whole shape at
-a coarser spacing.
+reached yet, and whether it was on the ground, so the map knows if the trail started in the air. Points are kept compactly (VATSIM has ~1500 pilots online) and at most max_points
+per aircraft. Every position that moved is kept, so taxiing, with its tight turns, keeps its
+shape. When a trail fills up, about half its points are dropped: those on the straightest
+stretches first, so turns and taxi corners keep their shape while a long flight's straight legs
+lose points they don't need.
 """
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from array import array
@@ -32,48 +35,75 @@ class Trails:
         self.forget_s = forget_s  # drop an aircraft not seen for this long
         self._clock = clock
         self._lock = threading.Lock()
-        self._trails: dict[str, array] = {}  # id -> lat, lon, time, lat, lon, time, ...
+        self._trails: dict[str, array] = {}  # id -> lat, lon, time, on ground (0/1), lat, lon, ...
         self._seen: dict[str, float] = {}
         self._last_update = float("-inf")
 
-    def update(self, positions: Iterable[tuple[str, float, float, float]]) -> None:
-        """Record (id, lat, lon, Unix time) for every aircraft in one update from the source."""
+    def update(self, positions: Iterable[tuple[str, float, float, float, bool]]) -> None:
+        """Record (id, lat, lon, Unix time, on ground) for every aircraft in one update from the source."""
         now = self._clock()
         with self._lock:
             if now - self._last_update > self.forget_s:  # updates stopped for a while (VATSIM layer off)
                 self._trails.clear()
                 self._seen.clear()
             self._last_update = now
-            for key, lat, lon, t in positions:
+            for key, lat, lon, t, ground in positions:
                 self._seen[key] = now
+                point = (lat, lon, t, 1.0 if ground else 0.0)
                 pts = self._trails.get(key)
                 if pts is None or not pts:
-                    self._trails[key] = array("d", (lat, lon, t))
+                    self._trails[key] = array("d", point)
                     continue
-                d = haversine_nm(pts[-3], pts[-2], lat, lon)
+                d = haversine_nm(pts[-4], pts[-3], lat, lon)
                 if d > TELEPORT_NM:
-                    self._trails[key] = array("d", (lat, lon, t))
+                    self._trails[key] = array("d", point)
                 elif d >= self.min_nm:
-                    pts.extend((lat, lon, t))
-                    if len(pts) // 3 > self.max_points:
-                        self._trails[key] = _thin(pts)
+                    pts.extend(point)
+                    if len(pts) // 4 > self.max_points:
+                        self._trails[key] = _simplify(pts)
             for key in [k for k, t in self._seen.items() if now - t > self.forget_s]:
                 del self._seen[key], self._trails[key]
 
     def get(self, key: str) -> list[list[float]]:
-        """The recorded points, oldest first, as [lat, lon, Unix time]."""
+        """The recorded points, oldest first, as [lat, lon, Unix time, on ground (0/1)]."""
         with self._lock:
             pts = self._trails.get(key)
             if not pts:
                 return []
-            return [[round(pts[i], 5), round(pts[i + 1], 5), round(pts[i + 2], 1)] for i in range(0, len(pts), 3)]
+            return [[round(pts[i], 5), round(pts[i + 1], 5), round(pts[i + 2], 1), int(pts[i + 3])]
+                    for i in range(0, len(pts), 4)]
 
 
-def _thin(pts: array) -> array:
-    """Every other point, always keeping the newest."""
-    n = len(pts) // 3
-    keep = list(range(0, n - 1, 2)) + [n - 1]
+def _simplify(pts: array) -> array:
+    """About half the points, dropping first those that matter least to the line's shape.
+
+    A point's importance is how far it sits from the straight line between its neighbours (a
+    point on a straight stretch: nothing; a corner: a lot). Neighbours of a dropped point are
+    kept in the same pass, so no stretch loses two points in a row. The first and newest points
+    are always kept.
+    """
+    n = len(pts) // 4
+    lat = [pts[4 * i] for i in range(n)]
+    lon = [pts[4 * i + 1] for i in range(n)]
+    k = math.cos(math.radians(lat[n // 2]))
+
+    def off_line(i: int) -> float:  # nm from the line between points i-1 and i+1, on a local flat map
+        ax, ay = (lon[i - 1] - lon[i]) * 60 * k, (lat[i - 1] - lat[i]) * 60
+        bx, by = (lon[i + 1] - lon[i]) * 60 * k, (lat[i + 1] - lat[i]) * 60
+        dx, dy = bx - ax, by - ay
+        seg = math.hypot(dx, dy)
+        return math.hypot(ax, ay) if seg == 0 else abs(ax * dy - ay * dx) / seg
+
+    drop = [False] * n
+    target, dropped = n // 2, 0
+    for i in sorted(range(1, n - 1), key=off_line):
+        if dropped >= target:
+            break
+        if not drop[i - 1] and not drop[i + 1]:
+            drop[i] = True
+            dropped += 1
     out = array("d")
-    for i in keep:
-        out.extend(pts[3 * i:3 * i + 3])
+    for i in range(n):
+        if not drop[i]:
+            out.extend(pts[4 * i:4 * i + 4])
     return out

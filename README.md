@@ -75,8 +75,9 @@ adds very little delay of its own.
 **Flight paths**
 
 Click any aircraft, in either traffic overlay, to see its flight path. A solid line shows where it
-has flown, back to its departure airport when it has one. A dashed line leads on to its arrival
-airport, when it has one. Click anywhere else on the map and the lines go away. Departure and
+has flown since FSTrack first saw it, taxi turns included. If FSTrack first saw it in the air, a
+fainter line estimates the part before that, from its departure airport curving into the real
+path. A dashed line leads on to its arrival airport, when it has one, until it has landed there. Click anywhere else on the map and the lines go away. Departure and
 arrival come from the pilot's VATSIM flight plan, or for MSFS's own AI traffic, from MSFS. Only
 the airports are drawn, not the waypoints between them. Your own aircraft always has its line
 behind it.

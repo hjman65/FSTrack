@@ -1004,7 +1004,7 @@ map.on("popupclose", (e) => {
 
 // ------------------------------------------------- selected aircraft's route
 // Behind it (solid, in the aircraft's colour): where it has actually flown since FSTrack first
-// saw it, recorded by the server, joined back to its departure airport when that's known.
+// saw it, recorded by the server.
 // Ahead of it (dashed): a line to its arrival airport, only when it has one. Departure and
 // arrival come from VATSIM's flight plan or MSFS's AI traffic; neither gives the waypoints'
 // positions, so lines to airports follow the great circle, as aircraft do.
@@ -1105,6 +1105,11 @@ async function drawSelectedRoute(a) {
   const at = sel.last?.shownAt ?? a.shownAt;
   const reached = points.filter((t) => at == null || t[2] <= at);
   sel.fixedT = reached.length ? reached[reached.length - 1][2] : -Infinity;
+  // Was it in the air when FSTrack first saw it, and which way was it going?
+  sel.firstGround = reached.length ? !!reached[0][3] : null;
+  sel.firstDir = reached.length > 1
+    ? (Math.atan2((reached[1][1] - reached[0][1]) * Math.cos((reached[0][0] * Math.PI) / 180), reached[1][0] - reached[0][0]) * 180) / Math.PI
+    : null;
   sel.fixed = smoothLine(unwrapBack(reached.map((t) => [t[0], t[1]])));
   sel.dep = dep;
   sel.arr = arr;
@@ -1115,6 +1120,7 @@ async function drawSelectedRoute(a) {
     fillColor: "#0b1220", fillOpacity: 1, interactive: false })
     .bindTooltip(esc(ap.ident), { permanent: true, direction: "right", offset: [6, 0], className: "sel-apt-label" })
     .addTo(selRouteLayer);
+  sel.estLine = L.polyline([], { ...line, weight: 2.5, opacity: 0.4 }).addTo(selRouteLayer);
   sel.behindLine = L.polyline([], { ...line, weight: 2.5, opacity: 0.9 }).addTo(selRouteLayer);
   sel.aheadLine = arr ? L.polyline([], { ...line, weight: 2, opacity: 0.75, dashArray: "6 6" }).addTo(selRouteLayer) : null;
   sel.depMarker = dep ? apMarker(dep) : null;
@@ -1123,6 +1129,34 @@ async function drawSelectedRoute(a) {
 }
 
 // Move the line's newest end to where the aircraft is drawn now. Cheap: runs on every frame.
+// Behind the aircraft: what was really flown, at full strength. If FSTrack first saw it in the air,
+// away from its departure airport, the part before that is unknown: an estimate is drawn, fainter,
+// leaving the airport and bending smoothly into the start of the real path along the direction
+// the aircraft was flying, so there's no sharp corner where the two meet. A trail that starts on
+// the ground away from the departure airport gets no estimate: it was seen after landing, and a
+// line from the departure airport would only cut across the airport. The dashed line ahead goes
+// once the aircraft has landed at its arrival airport.
+const ROUTE_AIRPORT_NM = 3;  // a recorded path starting this close to the departure airport starts there
+const ARRIVED_NM = 5;
+function showIf(layer, on) {
+  if (!layer) return;
+  if (on) selRouteLayer.addLayer(layer); else selRouteLayer.removeLayer(layer);
+}
+
+// From the airport along the great circle to a point a little before `start` on its course
+// `dir`, then into `start` along that course, smoothed into one curve. Ends at `start`.
+function estimatedPath(dep, start, dir) {
+  const dist = distNm(dep, start);
+  const k = Math.max(Math.cos((start.lat * Math.PI) / 180), 0.01);
+  const toStart = (Math.atan2((((start.lon - dep.lon + 540) % 360) - 180) * k, start.lat - dep.lat) * 180) / Math.PI;
+  const turn = Math.abs(((dir - toStart + 540) % 360) - 180);
+  if (dir == null || turn > 120 || dist < 2) return greatCircle([dep.lat, dep.lon], [start.lat, start.lon]);
+  const lead = Math.min(30, dist / 3), h = (dir * Math.PI) / 180;
+  const before = [start.lat - (lead * Math.cos(h)) / 60, start.lon - (lead * Math.sin(h)) / 60 / k];
+  const pts = [...greatCircle([dep.lat, dep.lon], before), [start.lat, start.lon]];
+  return smoothLine(unwrapBack(pts));
+}
+
 function updateSelectedRoute(a) {
   const sel = trafficPopup;
   if (!sel) return;
@@ -1130,11 +1164,23 @@ function updateSelectedRoute(a) {
   if (!sel.behindLine) return;
   const here = [a.lat, a.lon];
   let behind = [...sel.fixed, ...recentPath(a, sel.fixedT), here];
-  if (sel.dep) behind = [...greatCircle(behind[0], [sel.dep.lat, sel.dep.lon]).slice(1).reverse(), ...behind];
-  unwrapBack(behind);
+  const start = { lat: behind[0][0], lon: behind[0][1] };
+  const fromDep = sel.dep && distNm(sel.dep, start) <= ROUTE_AIRPORT_NM;
+  const estimate = sel.dep && !fromDep && !(sel.firstGround ?? a.on_ground)
+    ? estimatedPath(sel.dep, start, sel.firstDir ?? a.heading) : [];
+  if (fromDep) behind = [[sel.dep.lat, sel.dep.lon], ...behind];
+  // Unwrap the estimate and the real path together, from the aircraft back, then split them.
+  const all = unwrapBack([...estimate.slice(0, -1), ...behind]);
+  const est = all.slice(0, Math.max(estimate.length - 1, 0));
+  behind = all.slice(est.length);
   sel.behindLine.setLatLngs(behind.length > 1 ? behind : []);
-  sel.depMarker?.setLatLng(behind[0]);
-  if (sel.arr) {
+  sel.estLine.setLatLngs(est.length ? [...est, behind[0]] : []);
+  showIf(sel.depMarker, fromDep || est.length > 0);
+  sel.depMarker?.setLatLng(est.length ? est[0] : behind[0]);
+  const arrived = sel.arr && a.on_ground && distNm(sel.arr, a) <= ARRIVED_NM;
+  showIf(sel.aheadLine, sel.arr && !arrived);
+  showIf(sel.arrMarker, sel.arr && !arrived);
+  if (sel.arr && !arrived) {
     const ahead = greatCircle(here, [sel.arr.lat, sel.arr.lon]);
     sel.aheadLine.setLatLngs(ahead);
     sel.arrMarker.setLatLng(ahead[ahead.length - 1]);  // at the longitude the line ends at, past ±180 if it crosses

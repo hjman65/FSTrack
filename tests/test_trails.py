@@ -15,31 +15,44 @@ from tests.test_vatsim import Feed
 def test_points_are_spaced_and_aircraft_kept_apart():
     t = Trails(min_nm=1.0, clock=lambda: 0)
     for nm in (0, 0.5, 1.2, 2.5):
-        t.update([("a", *destination(47, -122, 90, nm), nm), ("b", 10.0, 20.0, 5.0)])
+        t.update([("a", *destination(47, -122, 90, nm), nm, False), ("b", 10.0, 20.0, 5.0, True)])
     assert [p[2] for p in t.get("a")] == [0, 1.2, 2.5]  # the 0.5 nm step was too small to keep
-    assert t.get("b") == [[10.0, 20.0, 5.0]]
+    assert t.get("b") == [[10.0, 20.0, 5.0, 1]]
     assert t.get("nobody") == []
 
 
 def test_long_trails_are_thinned_not_cut():
     t = Trails(min_nm=1.0, max_points=10, clock=lambda: 0)
     for nm in range(0, 30, 2):
-        t.update([("a", *destination(47, -122, 90, nm), nm)])
+        t.update([("a", *destination(47, -122, 90, nm), nm, False)])
     pts = t.get("a")
     assert len(pts) <= 10
-    assert pts[0] == [47.0, -122.0, 0]  # still starts where it was first seen...
-    assert pts[-1] == [*(round(x, 5) for x in destination(47, -122, 90, 28)), 28]  # ...and ends where it is
+    assert pts[0] == [47.0, -122.0, 0, 0]  # still starts where it was first seen...
+    assert pts[-1] == [*(round(x, 5) for x in destination(47, -122, 90, 28)), 28, 0]  # ...and ends where it is
+
+
+def test_full_trails_keep_their_corners():
+    # East for 6 nm, then a sharp turn north for 6 nm, a point every 0.1 nm: an L, like a taxi turn.
+    t = Trails(min_nm=0.01, max_points=60, clock=lambda: 0)
+    corner = destination(47, -122, 90, 6)
+    for i in range(61):
+        t.update([("a", *destination(47, -122, 90, i / 10), i, True)])
+    for i in range(1, 61):
+        t.update([("a", *destination(*corner, 0, i / 10), 60 + i, True)])
+    pts = t.get("a")
+    assert len(pts) <= 60
+    assert any(p[2] == 60 for p in pts)  # the corner survived; the straight legs gave up points
 
 
 def test_teleports_restart_and_unseen_aircraft_are_forgotten():
     now = [0.0]
     t = Trails(min_nm=1.0, forget_s=60, clock=lambda: now[0])
-    t.update([("a", 47.0, -122.0, 0), ("b", 47.0, -122.0, 0)])
+    t.update([("a", 47.0, -122.0, 0, False), ("b", 47.0, -122.0, 0, False)])
     now[0] = 30
-    t.update([("a", 50.0, -122.0, 30)])  # 180 nm in one update
-    assert t.get("a") == [[50.0, -122.0, 30]]
+    t.update([("a", 50.0, -122.0, 30, False)])  # 180 nm in one update
+    assert t.get("a") == [[50.0, -122.0, 30, 0]]
     now[0] = 70
-    t.update([("a", 50.0, -122.0, 70)])
+    t.update([("a", 50.0, -122.0, 70, False)])
     assert t.get("b") == []  # not seen for 70 s
     now[0] = 200
     t.update([])  # updates stopped for longer than forget_s: everything is stale
@@ -48,12 +61,12 @@ def test_teleports_restart_and_unseen_aircraft_are_forgotten():
 
 def test_api_serves_sim_and_vatsim_trails():
     service = TrackerService([], FlightTracker(Logbook(":memory:")))
-    service.trails.update([("msfs-7", 47.0, -122.0, 100.0)])
+    service.trails.update([("msfs-7", 47.0, -122.0, 100.0, True)])
     vatsim = Vatsim(Feed())
     vatsim.pilots_in(-90, -180, 90, 180)  # one feed fetch records every pilot
     client = TestClient(create_app(service, Logbook(":memory:"), vatsim=vatsim))
-    assert client.get("/api/trail/msfs-7").json() == {"points": [[47.0, -122.0, 100.0]]}
-    assert client.get("/api/trail/vatsim-ASA1").json() == {"points": [[47.4, -122.3, 1796680750.0]]}  # when reported
+    assert client.get("/api/trail/msfs-7").json() == {"points": [[47.0, -122.0, 100.0, 1]]}
+    assert client.get("/api/trail/vatsim-ASA1").json() == {"points": [[47.4, -122.3, 1796680750.0, 0]]}  # when reported
     assert client.get("/api/trail/msfs-99").json() == {"points": []}
 
 
@@ -65,7 +78,7 @@ def test_vatsim_records_in_the_background_only_when_on_and_nobody_else_fetched()
     v = Vatsim(feed, clock=lambda: now[0])
     on = [True]
     assert v.background_tick(lambda: on[0])  # first fetch
-    assert v.trails.get("vatsim-ASA1") == [[47.4, -122.3, 1796680750.0]]
+    assert v.trails.get("vatsim-ASA1") == [[47.4, -122.3, 1796680750.0, 0]]
     fetches = lambda: sum("status" not in url for url in feed.calls)  # noqa: E731
     assert fetches() == 1
     now[0] += 20

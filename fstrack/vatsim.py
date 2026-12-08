@@ -155,7 +155,8 @@ class Vatsim:
         self._error: str | None = None  # last failure, while there's no data to show instead
         self._data_url = DEFAULT_DATA_URL
         self._status_at = float("-inf")
-        self.trails = Trails(min_nm=0.5)  # positions from each feed fetch
+        # Every report that moved (~40 m), so taxiing keeps its turns; reports are 15 s apart.
+        self.trails = Trails(min_nm=0.02, max_points=600)
         self._stop = threading.Event()
 
     def _feed_url(self) -> str:
@@ -202,7 +203,7 @@ class Vatsim:
             self._pilots, self._atc, self._updated = pilots, atc, updated
             self._fetched_at, self._error, self._last_modified = self._clock(), None, last_modified
             now = self._clock()
-            self.trails.update((p["id"], p["lat"], p["lon"], p["reported"] or now) for p in pilots)
+            self.trails.update((p["id"], p["lat"], p["lon"], p["reported"] or now, p["on_ground"]) for p in pilots)
 
     def record_in_background(self, enabled: Callable[[], bool]) -> None:
         """Keep fetching the feed while enabled() says so, so every pilot's trail is recorded from

@@ -32,7 +32,7 @@ class TrackerService:
         self.source: SimSource | None = None
         self.events: deque[dict] = deque(maxlen=50)
         self.traffic: list[dict] = []
-        self.trails = Trails(min_nm=0.1)  # sim traffic, read every second
+        self.trails = Trails(min_nm=0.02)  # sim traffic, read every second; ~40 m keeps taxi turns
         self.event_seq = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -84,7 +84,7 @@ class TrackerService:
             log.exception("Reading traffic from %s failed", src.label)
             found = []
         now = time.time()
-        self.trails.update((a.id, a.lat, a.lon, now) for a in found)
+        self.trails.update((a.id, a.lat, a.lon, now, a.on_ground) for a in found)
         with self.lock:
             me = self.latest
         if me is not None:
