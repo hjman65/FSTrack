@@ -987,14 +987,14 @@ const TrafficCanvas = L.Canvas.extend({
 });
 const trafficCanvas = new TrafficCanvas({ pane: "traffic", padding: 0.2 }).addTo(map);
 trafficCanvas.getPane().firstChild?.style.setProperty("pointer-events", "none");
-// The aircraft whose popup is open: { id, details, color, popup, trail }. Its route is drawn on
+// The aircraft whose popup is open: { id, details, color, popup, ... }. Its route is drawn on
 // the map until the popup closes (clicking elsewhere on the map closes it).
 let trafficPopup = null;
 map.on("click", (e) => {
   const h = trafficCanvas.nearest(e.layerPoint);
   if (!h) return;
   const popup = L.popup({ offset: [0, -8] }).setLatLng([h.a.lat, h.a.lon]).setContent(h.style.details(h.a));
-  trafficPopup = { id: h.a.id, details: h.style.details, color: h.style.color, popup, trail: null, trailAt: 0 };
+  trafficPopup = { id: h.a.id, details: h.style.details, color: h.style.color, popup };
   popup.openOn(map);
   drawSelectedRoute(h.a);
 });
@@ -1047,15 +1047,11 @@ function greatCircle(a, b) {
   return pts;
 }
 
-const TRAIL_REFRESH_MS = 3000;  // the trail changes slowly; between fetches the line just extends to the aircraft
-async function selectedTrail(sel) {
-  if (!sel.trail || Date.now() - sel.trailAt > TRAIL_REFRESH_MS) {
-    sel.trailAt = Date.now();
-    sel.trail = fetch(`api/trail/${encodeURIComponent(sel.id)}`)
-      .then((r) => (r.ok ? r.json() : { points: [] })).then((d) => d.points).catch(() => []);
-  }
-  return sel.trail;
-}
+// The line is rebuilt (airports, recorded trail) every few seconds, and in between only its newest
+// end moves, every time the aircraft is drawn, so it stays attached to the aircraft. The recorded
+// points (2-3 nm apart for VATSIM) are joined with smooth curves, and the stretch since the last
+// one follows the same curve the aircraft is moved along.
+const TRAIL_REFRESH_MS = 3000;
 
 // Make a line's longitudes continuous, working back from its last point (where the aircraft is,
 // at its real longitude), so a line over the date line doesn't jump across the map.
@@ -1067,29 +1063,81 @@ function unwrapBack(pts) {
   return pts;
 }
 
+// A smooth curve through the points (Catmull-Rom), a point every 0.3 nm or so: no corners.
+function smoothLine(pts) {
+  if (pts.length < 3) return pts;
+  const out = [];
+  const cr = (p0, p1, p2, p3, t, j) => 0.5 * (2 * p1[j] + (p2[j] - p0[j]) * t
+    + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t * t + (3 * p1[j] - p0[j] - 3 * p2[j] + p3[j]) * t * t * t);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(i - 1, 0)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(i + 2, pts.length - 1)];
+    const nm = Math.hypot((p2[1] - p1[1]) * 60 * Math.cos((p1[0] * Math.PI) / 180), (p2[0] - p1[0]) * 60);
+    const n = Math.max(1, Math.min(8, Math.ceil(nm / 0.3)));
+    for (let k = 0; k < n; k++) out.push([cr(p0, p1, p2, p3, k / n, 0), cr(p0, p1, p2, p3, k / n, 1)]);
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+// For a VATSIM pilot: points every second along the path it has been moved along since `fromT`.
+function recentPath(a, fromT) {
+  const e = a.shownAt != null && vatsimMotion.pilots.get(a.id);
+  if (!e || e.samples.length < 2) return [];
+  const pts = [];
+  for (let t = Math.max(fromT, e.samples[0].t); t < a.shownAt; t += 1) {
+    const p = pathPosition(e.samples, t);
+    pts.push([p.lat, p.lon]);
+  }
+  return pts;
+}
+
 async function drawSelectedRoute(a) {
   const sel = trafficPopup;
-  sel.drawnAt = Date.now();
-  const [dep, arr, trail] = await Promise.all([airportPos(a.departure), airportPos(a.arrival), selectedTrail(sel)]);
+  if (sel.building) return;
+  sel.building = true;
+  sel.builtAt = Date.now();
+  const trail = fetch(`api/trail/${encodeURIComponent(sel.id)}`)
+    .then((r) => (r.ok ? r.json() : { points: [] })).then((d) => d.points).catch(() => []);
+  const [dep, arr, points] = await Promise.all([airportPos(a.departure), airportPos(a.arrival), trail]);
+  sel.building = false;
   if (trafficPopup !== sel) return;  // closed, or another aircraft picked, while we waited
+  // VATSIM pilots are drawn a little in the past: leave out the trail they haven't reached yet.
+  const at = sel.last?.shownAt ?? a.shownAt;
+  const reached = points.filter((t) => at == null || t[2] <= at);
+  sel.fixedT = reached.length ? reached[reached.length - 1][2] : -Infinity;
+  sel.fixed = smoothLine(unwrapBack(reached.map((t) => [t[0], t[1]])));
+  sel.dep = dep;
+  sel.arr = arr;
+
   selRouteLayer.clearLayers();
-  const here = [a.lat, a.lon];
   const line = { pane: "selroute", color: sel.color, interactive: false };
-  const apMarker = (ll, ap) => L.circleMarker(ll, { pane: "selroute", radius: 4.5, color: sel.color, weight: 2,
+  const apMarker = (ap) => L.circleMarker([ap.lat, ap.lon], { pane: "selroute", radius: 4.5, color: sel.color, weight: 2,
     fillColor: "#0b1220", fillOpacity: 1, interactive: false })
     .bindTooltip(esc(ap.ident), { permanent: true, direction: "right", offset: [6, 0], className: "sel-apt-label" })
     .addTo(selRouteLayer);
+  sel.behindLine = L.polyline([], { ...line, weight: 2.5, opacity: 0.9 }).addTo(selRouteLayer);
+  sel.aheadLine = arr ? L.polyline([], { ...line, weight: 2, opacity: 0.75, dashArray: "6 6" }).addTo(selRouteLayer) : null;
+  sel.depMarker = dep ? apMarker(dep) : null;
+  sel.arrMarker = arr ? apMarker(arr) : null;
+  updateSelectedRoute(sel.last || a);
+}
 
-  // VATSIM pilots are drawn a little in the past: leave out the trail they haven't reached yet.
-  const behind = [...trail.filter((t) => a.shownAt == null || t[2] <= a.shownAt).map((t) => [t[0], t[1]]), here];
-  if (dep) behind.unshift(...greatCircle(behind[0], [dep.lat, dep.lon]).slice(1).reverse());
+// Move the line's newest end to where the aircraft is drawn now. Cheap: runs on every frame.
+function updateSelectedRoute(a) {
+  const sel = trafficPopup;
+  if (!sel) return;
+  sel.last = a;
+  if (!sel.behindLine) return;
+  const here = [a.lat, a.lon];
+  let behind = [...sel.fixed, ...recentPath(a, sel.fixedT), here];
+  if (sel.dep) behind = [...greatCircle(behind[0], [sel.dep.lat, sel.dep.lon]).slice(1).reverse(), ...behind];
   unwrapBack(behind);
-  if (behind.length > 1) L.polyline(behind, { ...line, weight: 2.5, opacity: 0.9 }).addTo(selRouteLayer);
-  if (dep) apMarker(behind[0], dep);
-  if (arr) {
-    const ahead = greatCircle(here, [arr.lat, arr.lon]);
-    L.polyline(ahead, { ...line, weight: 2, opacity: 0.75, dashArray: "6 6" }).addTo(selRouteLayer);
-    apMarker(ahead[ahead.length - 1], arr);  // at the longitude the line ends at, past ±180 if it crosses
+  sel.behindLine.setLatLngs(behind.length > 1 ? behind : []);
+  sel.depMarker?.setLatLng(behind[0]);
+  if (sel.arr) {
+    const ahead = greatCircle(here, [sel.arr.lat, sel.arr.lon]);
+    sel.aheadLine.setLatLngs(ahead);
+    sel.arrMarker.setLatLng(ahead[ahead.length - 1]);  // at the longitude the line ends at, past ±180 if it crosses
   }
 }
 map.on("mousemove", (e) => {
@@ -1112,8 +1160,8 @@ function trafficRenderer(layer, color, labelColor, details) {
         const pop = trafficPopup.popup;
         if (a && map.hasLayer(pop)) {
           pop.setLatLng([a.lat, a.lon]).setContent(details(a));
-          // VATSIM pilots move ten times a second; redrawing their route once a second is plenty.
-          if (Date.now() - (trafficPopup.drawnAt || 0) >= 1000) drawSelectedRoute(a);
+          updateSelectedRoute(a);
+          if (Date.now() - (trafficPopup.builtAt || 0) >= TRAIL_REFRESH_MS) drawSelectedRoute(a);
         }
       }
     },
