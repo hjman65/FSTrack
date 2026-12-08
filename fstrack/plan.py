@@ -13,7 +13,9 @@ from .route import progress
 
 log = logging.getLogger(__name__)
 
-DEFAULT_SETTINGS = {"simbrief_user": "", "weight_unit": None}  # None: follow the plan's units, else kg
+# weight_unit None: follow the plan's units. vatsim_record: keep recording VATSIM pilots' trails
+# while FSTrack runs, even with the VATSIM layer off (see Vatsim.record_in_background).
+DEFAULT_SETTINGS = {"simbrief_user": "", "weight_unit": None, "vatsim_record": True}
 ORIGIN_MATCH_NM = 5.0
 
 
@@ -39,6 +41,8 @@ class Settings:
             clean["simbrief_user"] = str(changes["simbrief_user"] or "").strip()[:64]
         if "weight_unit" in changes:
             clean["weight_unit"] = changes["weight_unit"] if changes["weight_unit"] in ("kg", "lb") else None
+        if "vatsim_record" in changes:
+            clean["vatsim_record"] = bool(changes["vatsim_record"])
         with self.lock:
             self.data.update(clean)
             self.path.parent.mkdir(parents=True, exist_ok=True)

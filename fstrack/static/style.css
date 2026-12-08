@@ -187,6 +187,9 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .wpt-label::before { display: none; }
 .rwy-label { color: #e2e8f0; font: 700 11px var(--mono); text-shadow: 0 0 3px #000, 0 0 3px #000; white-space: nowrap; }
 .hide-wpt .wpt-label { display: none; }
+.sel-apt-label { background: transparent; border: 0; box-shadow: none; color: #f1f5f9; font: 700 11px var(--mono);
+  text-shadow: 0 0 3px #000, 0 0 3px #000; padding: 0; }
+.sel-apt-label::before { display: none; }
 
 /* Dark base map: standard OpenStreetMap tiles, colour-inverted (no API key needed). */
 .tiles-dark { filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.9) saturate(0.6); }
@@ -248,6 +251,7 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .settings a { color: var(--accent); }
 
 /* Android app without a PC: no sim, no live flight, no logbook (those are on the PC). */
+.standalone .pc-only { display: none !important; }  /* the phone on its own doesn't record */
 .standalone #conn, .standalone #flightcard, .standalone #instruments, .standalone .tab[data-view="logbook"] { display: none !important; }
 @media (max-width: 760px) {
   .standalone body[data-view="live"] .leaflet-bottom.leaflet-right { bottom: 0; }

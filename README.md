@@ -63,8 +63,24 @@ The **VATSIM pilots** overlay (green) is off by default. It shows everyone conne
 [VATSIM](https://vatsim.net) in the area you're viewing, from VATSIM's public data feed. It works
 without a sim running. Click a pilot for their name, aircraft type, departure and arrival, flight rules,
 speed and squawk. FSTrack fetches the feed at most every 15 seconds, which is how often VATSIM
-updates it, and only while this overlay is on. Pilots are shown with the name they use on VATSIM.
+updates it, while this overlay is on. Pilots are shown with the name they use on VATSIM.
 VATSIM IDs are not shown.
+
+**Flight paths**
+
+Click any aircraft, in either traffic overlay, to see its flight path. A solid line shows where it
+has flown, back to its departure airport when it has one. A dashed line leads on to its arrival
+airport, when it has one. Click anywhere else on the map and the lines go away. Departure and
+arrival come from the pilot's VATSIM flight plan, or for MSFS's own AI traffic, from MSFS. Only
+the airports are drawn, not the waypoints between them. Your own aircraft always has its line
+behind it.
+
+Neither the sims nor VATSIM keep where an aircraft has been, so FSTrack records it while it runs.
+A line therefore starts when FSTrack first saw the aircraft. For VATSIM pilots, FSTrack keeps
+recording in the background even with the overlay off, checking about once a minute (around
+20 MB of downloads an hour). Anyone who takes off after you start FSTrack has their whole path.
+To stop the background downloads, untick **Record VATSIM flight paths in the background** in
+Settings.
 
 The **VATSIM ATC** overlay is off by default. It shows who is controlling on VATSIM right now,
 worldwide:

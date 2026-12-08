@@ -11,6 +11,7 @@ from .models import Telemetry, haversine_nm
 from .plan import PlanManager
 from .sources import SimSource
 from .tracker import FlightTracker
+from .trails import Trails
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ class TrackerService:
         self.source: SimSource | None = None
         self.events: deque[dict] = deque(maxlen=50)
         self.traffic: list[dict] = []
+        self.trails = Trails(min_nm=0.1)  # sim traffic, read every second
         self.event_seq = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -81,6 +83,7 @@ class TrackerService:
         except Exception:  # noqa: BLE001 - traffic is optional; never drop the sim connection for it
             log.exception("Reading traffic from %s failed", src.label)
             found = []
+        self.trails.update((a.id, a.lat, a.lon) for a in found)
         with self.lock:
             me = self.latest
         if me is not None:

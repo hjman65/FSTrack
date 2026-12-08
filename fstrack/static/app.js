@@ -218,20 +218,22 @@ function updatePlane(t, f) {
   const svg = planeMarker.getElement()?.querySelector("svg");
   if (svg) svg.style.transform = `rotate(${t.heading}deg)`;
 
+  // Your aircraft always has its line behind it. A new flight starts it afresh from the flight's
+  // logged track; between flights it stays and keeps growing.
   if (f.flight_id !== trailFlightId) {
     trailFlightId = f.flight_id;
-    trail.setLatLngs([]);
     if (f.flight_id) {
+      trail.setLatLngs([]);
       fetch(`api/flights/${f.flight_id}`).then((r) => r.ok && r.json()).then((d) => {
         if (d && trailFlightId === d.id) trail.setLatLngs(d.track.map((p) => [p[1], p[2]]).concat(trail.getLatLngs()));
       });
     }
   }
-  if (f.flight_id) {
-    const pts = trail.getLatLngs();
-    const lastPt = pts[pts.length - 1];
-    if (!lastPt || lastPt.distanceTo(ll) > 30) trail.addLatLng(ll);
-  }
+  const pts = trail.getLatLngs();
+  const lastPt = pts[pts.length - 1];
+  // A jump of more than 50 km between updates is a teleport (a new flight or slew): start over.
+  if (lastPt && !f.flight_id && lastPt.distanceTo(ll) > 50e3) trail.setLatLngs([ll]);
+  else if (!lastPt || lastPt.distanceTo(ll) > 30) trail.addLatLng(ll);
   if (view === "live" && (follow || firstFix)) {
     if (firstFix) map.setView(ll, 11); else map.panTo(ll, { animate: true, duration: 0.25 });
     firstFix = false;
@@ -429,13 +431,17 @@ async function loadSettings() {
   try { settings = await (await fetch("api/settings")).json(); } catch { return; }
   $("set-simbrief").value = settings.simbrief_user || "";
   $("set-weight").value = settings.weight_unit || "";
+  $("set-vatsim-record").checked = settings.vatsim_record !== false;
   $("set-version").textContent = pageVersion ? `v${pageVersion}` : "";
 }
 $("settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const r = await fetch("api/settings", {
     method: "PUT", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ simbrief_user: $("set-simbrief").value, weight_unit: $("set-weight").value || null }),
+    body: JSON.stringify({
+      simbrief_user: $("set-simbrief").value, weight_unit: $("set-weight").value || null,
+      ...(STANDALONE ? {} : { vatsim_record: $("set-vatsim-record").checked }),
+    }),
   });
   if (!r.ok) { showToast("Couldn't save settings"); return; }
   settings = await r.json();
@@ -896,6 +902,7 @@ function simTrafficDetails(a) {
     `<b>${esc(a.callsign || a.atc_id || "Unknown")}</b>`,
     [a.type, a.atc_id !== a.callsign ? a.atc_id : ""].filter(Boolean).map(esc).join(" · "),
     a.title ? `<span class="muted">${esc(a.title)}</span>` : "",
+    a.departure || a.arrival ? `${esc(a.departure || "????")} → ${esc(a.arrival || "????")}` : "",
     speedLine(a),
   ].filter(Boolean).join("<br>");
 }
@@ -980,14 +987,109 @@ const TrafficCanvas = L.Canvas.extend({
 });
 const trafficCanvas = new TrafficCanvas({ pane: "traffic", padding: 0.2 }).addTo(map);
 trafficCanvas.getPane().firstChild?.style.setProperty("pointer-events", "none");
-let trafficPopup = null;  // { id, details } of the aircraft whose popup is open
+// The aircraft whose popup is open: { id, details, color, popup, trail }. Its route is drawn on
+// the map until the popup closes (clicking elsewhere on the map closes it).
+let trafficPopup = null;
 map.on("click", (e) => {
   const h = trafficCanvas.nearest(e.layerPoint);
   if (!h) return;
-  trafficPopup = { id: h.a.id, details: h.style.details };
-  L.popup({ offset: [0, -8] }).setLatLng([h.a.lat, h.a.lon]).setContent(h.style.details(h.a)).openOn(map);
+  const popup = L.popup({ offset: [0, -8] }).setLatLng([h.a.lat, h.a.lon]).setContent(h.style.details(h.a));
+  trafficPopup = { id: h.a.id, details: h.style.details, color: h.style.color, popup, trail: null, trailAt: 0 };
+  popup.openOn(map);
+  drawSelectedRoute(h.a);
 });
-map.on("popupclose", () => { trafficPopup = null; });
+map.on("popupclose", (e) => {
+  if (trafficPopup && e.popup === trafficPopup.popup) { trafficPopup = null; selRouteLayer.clearLayers(); }
+});
+
+// ------------------------------------------------- selected aircraft's route
+// Behind it (solid, in the aircraft's colour): where it has actually flown since FSTrack first
+// saw it, recorded by the server, joined back to its departure airport when that's known.
+// Ahead of it (dashed): a line to its arrival airport, only when it has one. Departure and
+// arrival come from VATSIM's flight plan or MSFS's AI traffic; neither gives the waypoints'
+// positions, so lines to airports follow the great circle, as aircraft do.
+map.createPane("selroute").style.zIndex = 615;  // just under the traffic canvas
+const selRouteLayer = L.layerGroup().addTo(map);
+const airportPositions = new Map();  // ICAO -> Promise of { ident, lat, lon } or null
+
+function airportPos(code) {
+  if (!code) return Promise.resolve(null);
+  if (!airportPositions.has(code)) {
+    airportPositions.set(code, fetch(`api/airports/${encodeURIComponent(code)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((a) => a && { ident: a.ident, lat: a.lat, lon: a.lon })
+      .catch(() => { airportPositions.delete(code); return null; }));  // offline: try again next time
+  }
+  return airportPositions.get(code);
+}
+
+// Points along the great circle from a to b ([lat, lon]), every 2 degrees or so. Longitudes
+// carry on past ±180 rather than wrapping, so a route over the date line stays one line.
+function greatCircle(a, b) {
+  const r = Math.PI / 180;
+  const [p1, l1, p2, l2] = [a[0] * r, a[1] * r, b[0] * r, b[1] * r];
+  const d = 2 * Math.asin(Math.sqrt(Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin((l2 - l1) / 2) ** 2));
+  const n = Math.max(1, Math.ceil(d / r / 2));
+  const pts = [[a[0], a[1]]];
+  for (let i = 1; i <= n; i++) {
+    let lat = b[0], lon = b[1];
+    if (d > 1e-9 && i < n) {
+      const A = Math.sin((1 - i / n) * d) / Math.sin(d), B = Math.sin((i / n) * d) / Math.sin(d);
+      const x = A * Math.cos(p1) * Math.cos(l1) + B * Math.cos(p2) * Math.cos(l2);
+      const y = A * Math.cos(p1) * Math.sin(l1) + B * Math.cos(p2) * Math.sin(l2);
+      const z = A * Math.sin(p1) + B * Math.sin(p2);
+      lat = Math.atan2(z, Math.hypot(x, y)) / r;
+      lon = Math.atan2(y, x) / r;
+    }
+    const prev = pts[pts.length - 1][1];
+    pts.push([lat, lon + 360 * Math.round((prev - lon) / 360)]);
+  }
+  return pts;
+}
+
+const TRAIL_REFRESH_MS = 3000;  // the trail changes slowly; between fetches the line just extends to the aircraft
+async function selectedTrail(sel) {
+  if (!sel.trail || Date.now() - sel.trailAt > TRAIL_REFRESH_MS) {
+    sel.trailAt = Date.now();
+    sel.trail = fetch(`api/trail/${encodeURIComponent(sel.id)}`)
+      .then((r) => (r.ok ? r.json() : { points: [] })).then((d) => d.points).catch(() => []);
+  }
+  return sel.trail;
+}
+
+// Make a line's longitudes continuous, working back from its last point (where the aircraft is,
+// at its real longitude), so a line over the date line doesn't jump across the map.
+function unwrapBack(pts) {
+  for (let i = pts.length - 2; i >= 0; i--) {
+    const next = pts[i + 1][1];
+    pts[i] = [pts[i][0], pts[i][1] + 360 * Math.round((next - pts[i][1]) / 360)];
+  }
+  return pts;
+}
+
+async function drawSelectedRoute(a) {
+  const sel = trafficPopup;
+  const [dep, arr, trail] = await Promise.all([airportPos(a.departure), airportPos(a.arrival), selectedTrail(sel)]);
+  if (trafficPopup !== sel) return;  // closed, or another aircraft picked, while we waited
+  selRouteLayer.clearLayers();
+  const here = [a.lat, a.lon];
+  const line = { pane: "selroute", color: sel.color, interactive: false };
+  const apMarker = (ll, ap) => L.circleMarker(ll, { pane: "selroute", radius: 4.5, color: sel.color, weight: 2,
+    fillColor: "#0b1220", fillOpacity: 1, interactive: false })
+    .bindTooltip(esc(ap.ident), { permanent: true, direction: "right", offset: [6, 0], className: "sel-apt-label" })
+    .addTo(selRouteLayer);
+
+  const behind = [...trail, here];
+  if (dep) behind.unshift(...greatCircle(behind[0], [dep.lat, dep.lon]).slice(1).reverse());
+  unwrapBack(behind);
+  if (behind.length > 1) L.polyline(behind, { ...line, weight: 2.5, opacity: 0.9 }).addTo(selRouteLayer);
+  if (dep) apMarker(behind[0], dep);
+  if (arr) {
+    const ahead = greatCircle(here, [arr.lat, arr.lon]);
+    L.polyline(ahead, { ...line, weight: 2, opacity: 0.75, dashArray: "6 6" }).addTo(selRouteLayer);
+    apMarker(ahead[ahead.length - 1], arr);  // at the longitude the line ends at, past ±180 if it crosses
+  }
+}
 map.on("mousemove", (e) => {
   map.getContainer().classList.toggle("over-traffic", !!trafficCanvas.nearest(e.layerPoint));
 });
@@ -996,14 +1098,20 @@ map.on("mousemove", (e) => {
 function trafficRenderer(layer, color, labelColor, details) {
   const name = `traffic-${color}`;
   return {
-    clear() { trafficCanvas.setData(name, null); },
+    clear() {
+      trafficCanvas.setData(name, null);
+      if (trafficPopup?.details === details) map.closePopup(trafficPopup.popup);  // its route goes too
+    },
     render(list) {
       if (!map.hasLayer(layer)) return;
       trafficCanvas.setData(name, list || [], { color, labelColor, details });
-      if (trafficPopup && trafficPopup.details === details) {  // keep an open popup up to date
+      if (trafficPopup && trafficPopup.details === details) {  // keep an open popup and its route up to date
         const a = (list || []).find((x) => x.id === trafficPopup.id);
-        const pop = map._popup;
-        if (a && pop && map.hasLayer(pop)) pop.setLatLng([a.lat, a.lon]).setContent(details(a));
+        const pop = trafficPopup.popup;
+        if (a && map.hasLayer(pop)) {
+          pop.setLatLng([a.lat, a.lon]).setContent(details(a));
+          drawSelectedRoute(a);
+        }
       }
     },
   };

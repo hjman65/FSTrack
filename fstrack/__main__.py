@@ -183,6 +183,7 @@ def run(args: argparse.Namespace, argv: list[str], log_file: Path) -> None:
         updater.start_background_checks()
     diagrams = DiagramStore(args.data_dir / "diagrams", airports)
     vatsim = Vatsim()
+    vatsim.record_in_background(lambda: settings.get()["vatsim_record"])
     vatsim_atc = VatsimATC(vatsim, AirspaceData(args.data_dir / "vatsim"))
     phone = PhoneServer(PhoneAccess(args.data_dir / "phone.json"), args.phone_port or args.port + 1)
     app = create_app(service, logbook, updater, plans, settings, airports, diagrams=diagrams,

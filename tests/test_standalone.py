@@ -47,9 +47,12 @@ def call(api, method, url, body=None):
     f"/api/runways?{BOX}", f"/api/diagrams?{BOX}", "/api/airports/KSEA", "/api/airports/ksea", "/api/airports/ZZZZ",
     "/api/wx/radar", f"/api/wx/metars?{BOX}", "/api/wx/sigmets", f"/api/vatsim?{BOX}",
     "/api/settings", "/api/plan", "/api/simbrief/dispatch", "/api/airports/KSEA/diagram", "/api/airports/ZZZZ/diagram",
+    "/api/trail/vatsim-ASA1", "/api/trail/vatsim-NOBODY",
 ])
 def test_same_answers_as_the_pc(both, url):
     pc, phone = both
+    if url.startswith("/api/trail/"):  # VATSIM trails start with the feed's first fetch
+        pc.get(f"/api/vatsim?{BOX}")
     r = pc.get(url)
     status, body, _ = call(phone, "GET", url)
     assert status == r.status_code

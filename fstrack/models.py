@@ -51,6 +51,8 @@ class TrafficAircraft:
     atc_id: str = ""  # tail number / ATC ID
     type: str = ""  # ICAO type, e.g. B738
     title: str = ""  # MSFS model title
+    departure: str = ""  # flight plan airports (ICAO), when the sim knows them
+    arrival: str = ""
 
     def to_dict(self) -> dict:
         d = asdict(self)

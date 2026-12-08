@@ -18,8 +18,9 @@ from fstrack.sources.msfs_traffic import RECORD, MSFSTraffic, parse_record
 
 
 def record(lat=47.5, lon=-122.3, alt=5000.0, hdg=370.0, gs=250.0, vs=-500.0, gnd=0.0,
-           atc_id=b"N12345", airline=b"", flight_no=b"", model=b"", atc_type=b"", title=b"Test Plane") -> bytes:
-    return RECORD.pack(lat, lon, alt, hdg, gs, vs, gnd, atc_id, airline, flight_no, model, atc_type, title)
+           atc_id=b"N12345", airline=b"", flight_no=b"", model=b"", atc_type=b"", title=b"Test Plane",
+           dep=b"", arr=b"") -> bytes:
+    return RECORD.pack(lat, lon, alt, hdg, gs, vs, gnd, atc_id, airline, flight_no, model, atc_type, title, dep, arr)
 
 
 # ------------------------------------------------------------------ decoding
@@ -32,6 +33,12 @@ def test_parse_record_general_aviation_uses_atc_id():
 def test_parse_record_airliner_uses_airline_and_flight_number():
     a = parse_record(record(atc_id=b"N801DN", airline=b"Delta", flight_no=b"412", model=b"A321", gnd=1.0), 9)
     assert a.callsign == "Delta 412" and a.atc_id == "N801DN" and a.type == "A321" and a.on_ground
+    assert (a.departure, a.arrival) == ("", "")
+
+
+def test_parse_record_reads_ai_flight_plan_airports():
+    a = parse_record(record(dep=b"kjfk", arr=b"EGLL"), 3)
+    assert (a.departure, a.arrival) == ("KJFK", "EGLL")
 
 
 def test_parse_record_skips_localisation_keys_and_bad_positions():

@@ -22,10 +22,11 @@ FAF = destination(DEST[0], DEST[1], DEST_RWY_HDG + 180, FAF_NM)
 FAF_ALT = DEST[2] + FAF_NM * GLIDE_FT_PER_NM
 
 # Fake traffic orbiting around the route: (callsign, type, centre, radius nm, alt ft, kt, clockwise)
+# and the airports its flight plan says it flies between (blank for none, like VFR traffic).
 DEMO_TRAFFIC = [
-    ("DAL412", "A321", (47.20, -122.35), 9.0, 7000.0, 250.0, True),
-    ("N172SP", "C172", (46.60, -122.50), 4.0, 3500.0, 110.0, False),
-    ("ASA889", "B39M", (45.95, -122.55), 12.0, 11000.0, 280.0, True),
+    ("DAL412", "A321", (47.20, -122.35), 9.0, 7000.0, 250.0, True, "KSLC", "KSEA"),
+    ("N172SP", "C172", (46.60, -122.50), 4.0, 3500.0, 110.0, False, "", ""),
+    ("ASA889", "B39M", (45.95, -122.55), 12.0, 11000.0, 280.0, True, "KPDX", "KLAX"),
 ]
 
 
@@ -64,7 +65,7 @@ class DemoSource(SimSource):
             return None
         now = time.time()
         out = []
-        for n, (callsign, typ, centre, radius, alt, kt, cw) in enumerate(DEMO_TRAFFIC):
+        for n, (callsign, typ, centre, radius, alt, kt, cw, dep, arr) in enumerate(DEMO_TRAFFIC):
             # Angle round the circle, in degrees: a full lap takes 2*pi*r/kt hours (sped up).
             deg = (now * self.speed * kt / 3600 / (6.2832 * radius) * 360) % 360
             deg = deg if cw else -deg
@@ -72,6 +73,7 @@ class DemoSource(SimSource):
             out.append(TrafficAircraft(
                 id=f"demo-{n}", lat=lat, lon=lon, alt_ft=alt, heading=(deg + (90 if cw else -90)) % 360,
                 ground_speed_kt=kt, vs_fpm=0.0, callsign=callsign, atc_id=callsign.split()[-1], type=typ,
+                departure=dep, arrival=arr,
             ))
         return out
 

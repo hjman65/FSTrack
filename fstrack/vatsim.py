@@ -14,14 +14,18 @@ import logging
 import threading
 import time
 import urllib.request
+from collections.abc import Callable
 
 from . import __version__
+from .trails import Trails
 
 log = logging.getLogger(__name__)
 
 STATUS_URL = "https://status.vatsim.net/status.json"  # lists the current data feed URL(s)
 DEFAULT_DATA_URL = "https://data.vatsim.net/v3/vatsim-data.json"
 REFRESH_S = 15.0  # how often VATSIM regenerates the feed
+BACKGROUND_REFRESH_S = 60.0  # recording trails while no map is showing VATSIM
+BACKGROUND_TICK_S = 5.0
 STATUS_REFRESH_S = 6 * 3600
 MAX_PILOTS = 1000  # per map request
 ON_GROUND_KT = 40
@@ -107,6 +111,8 @@ class Vatsim:
         self._error: str | None = None  # last failure, while there's no data to show instead
         self._data_url = DEFAULT_DATA_URL
         self._status_at = float("-inf")
+        self.trails = Trails(min_nm=0.5)  # positions from each feed fetch
+        self._stop = threading.Event()
 
     def _feed_url(self) -> str:
         if self._clock() - self._status_at >= STATUS_REFRESH_S:
@@ -142,6 +148,36 @@ class Vatsim:
                 return
             self._pilots, self._atc, self._updated = pilots, atc, updated
             self._fetched_at, self._error = self._clock(), None
+            self.trails.update((p["id"], p["lat"], p["lon"]) for p in pilots)
+
+    def record_in_background(self, enabled: Callable[[], bool]) -> None:
+        """Keep fetching the feed while enabled() says so, so every pilot's trail is recorded from
+        when FSTrack starts, not from when someone switches the VATSIM layer on.
+
+        VATSIM keeps no position history, so this is the only way to draw a pilot's line back to
+        their departure. While a map shows VATSIM it fetches every 15 s anyway; otherwise this
+        fetches every BACKGROUND_REFRESH_S: the gzipped feed is ~0.3 MB, so ~20 MB an hour.
+        """
+        def run() -> None:
+            while not self._stop.wait(BACKGROUND_TICK_S):
+                self.background_tick(enabled)
+
+        threading.Thread(target=run, name="vatsim-recorder", daemon=True).start()
+
+    def background_tick(self, enabled: Callable[[], bool]) -> bool:
+        """Fetch the feed if recording is on and nobody has for BACKGROUND_REFRESH_S. True if it tried."""
+        try:
+            if not enabled() or self._clock() - self._fetched_at < BACKGROUND_REFRESH_S:
+                return False
+            self._refresh()
+        except VatsimError as exc:
+            log.debug("Background VATSIM fetch failed: %s", exc)
+        except Exception:  # noqa: BLE001 - never let the recorder thread die
+            log.exception("Background VATSIM recording failed")
+        return True
+
+    def stop(self) -> None:
+        self._stop.set()
 
     def atc(self) -> tuple[str | None, list[dict]]:
         """(feed timestamp, every online controller and ATIS station)."""

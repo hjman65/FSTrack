@@ -42,6 +42,9 @@ STRING_VARS: list[tuple[str, bytes, int, int]] = [
     ("model", b"ATC MODEL", 6, 32),
     ("atc_type", b"ATC TYPE", 7, 64),
     ("title", b"TITLE", 9, 256),  # STRING256
+    # Set for MSFS's own AI traffic (blank for multiplayer and injected traffic).
+    ("departure", b"AI TRAFFIC FROMAIRPORT", 6, 32),
+    ("arrival", b"AI TRAFFIC TOAIRPORT", 6, 32),
 ]
 RECORD = struct.Struct("<" + "d" * len(FLOAT_VARS) + "".join(f"{size}s" for *_, size in STRING_VARS))
 
@@ -84,6 +87,8 @@ def parse_record(raw: bytes, object_id: int) -> TrafficAircraft | None:
         atc_id=atc_id,
         type=_model(s["model"]) or _text(s["atc_type"]),
         title=_text(s["title"]),
+        departure=_text(s["departure"]).upper(),
+        arrival=_text(s["arrival"]).upper(),
     )
 
 

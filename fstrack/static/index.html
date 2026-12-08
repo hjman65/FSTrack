@@ -101,6 +101,10 @@
               <option value="lb">Pounds (lb)</option>
             </select>
           </label>
+          <label class="pc-only"><span class="toggle"><input id="set-vatsim-record" type="checkbox"> Record VATSIM flight paths in the background</span>
+            <small class="muted">VATSIM doesn't keep where pilots have flown, so FSTrack records it while it runs, even with the
+              VATSIM layer off. Clicking a pilot then shows their whole path since takeoff. Downloads about 20 MB an hour.</small>
+          </label>
           <div class="row"><button class="btn primary" type="submit">Save</button><span id="set-saved" class="muted"></span></div>
         </form>
         <div id="app-section" class="hidden">

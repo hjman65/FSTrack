@@ -55,6 +55,7 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
         service.start()
         yield
         updater.stop()
+        vatsim.stop()
         await asyncio.to_thread(service.stop)
 
     def snapshot() -> dict:
@@ -235,6 +236,12 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
             return await asyncio.to_thread(vatsim.pilots_in, south, west, north, east)
         except VatsimError as exc:
             raise HTTPException(503, str(exc)) from exc
+
+    @app.get("/api/trail/{aircraft_id}")
+    def trail(aircraft_id: str) -> dict:
+        """Where another aircraft (sim traffic or a VATSIM pilot) has been since FSTrack saw it."""
+        trails = vatsim.trails if aircraft_id.startswith("vatsim-") else service.trails
+        return {"points": trails.get(aircraft_id)}
 
     @app.get("/api/vatsim/atc")
     async def vatsim_controllers() -> dict:
