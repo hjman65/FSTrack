@@ -118,9 +118,18 @@ def test_admin_api_only_from_this_pc(tmp_path):
 
 
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A port free for both TCP and UDP (Windows reserves some ports for one or the other)."""
+    for _ in range(50):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+                u.bind(("127.0.0.1", port))
+        except OSError:
+            continue
+        return port
+    raise RuntimeError("no free port")
 
 
 def test_listener_and_discovery(tmp_path):
@@ -138,11 +147,13 @@ def test_listener_and_discovery(tmp_path):
         req = urllib.request.Request(f"http://127.0.0.1:{port}/api/status", headers={"X-FSTrack-Token": token})
         assert "telemetry" in json.load(urllib.request.urlopen(req, timeout=5))
 
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as gone:  # asks, then leaves before the answer
+            gone.sendto(DISCOVERY_REQUEST, ("127.0.0.1", port))
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
             u.settimeout(3)
             u.sendto(b"hello?", ("127.0.0.1", port))  # anything else gets no answer
             u.sendto(DISCOVERY_REQUEST, ("127.0.0.1", port))
-            reply = json.loads(u.recvfrom(512)[0])
+            reply = json.loads(u.recvfrom(512)[0])  # the responder survived the phone that left
         assert reply == {"app": "fstrack", "id": acc.server_id, "name": "SIMPC", "port": port,
                          "version": reply["version"]}
 

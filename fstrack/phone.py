@@ -296,6 +296,10 @@ class PhoneServer:
     def _start_discovery(self) -> None:
         try:
             udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            if hasattr(socket, "SIO_UDP_CONNRESET"):
+                # Windows: a reply to a phone that has already gone makes the next read fail with
+                # "connection reset". Switch that off; the loop below copes with it as well.
+                udp.ioctl(socket.SIO_UDP_CONNRESET, False)
             udp.bind((self.host, self.port))
             udp.settimeout(1.0)
         except OSError as exc:
@@ -312,7 +316,7 @@ class PhoneServer:
         while self._udp is udp:
             try:
                 data, addr = udp.recvfrom(512)
-            except socket.timeout:
+            except (socket.timeout, ConnectionResetError):
                 continue
             except OSError:
                 return
