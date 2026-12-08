@@ -115,6 +115,65 @@ map.on("overlayadd overlayremove", (e) => {
   localStorage.setItem(OVERLAYS_KEY, JSON.stringify(overlayState));
 });
 
+// Flight paths are coloured by altitude: green on the ground, then cyan just after takeoff
+// through blue and indigo to purple at cruise (38,000 ft and up). A line is drawn as runs of
+// one colour, in 1,000 ft steps, each run sharing its end point with the next so it stays joined.
+const GROUND_COLOR = "#22c55e";
+const ALT_STOPS = [[0, [34, 211, 238]], [10000, [59, 130, 246]], [25000, [99, 102, 241]], [38000, [168, 85, 247]]];
+const altKey = (alt, ground) => (ground ? -1 : Math.max(0, Math.min(38, Math.round((alt || 0) / 1000))));
+function altColor(key) {
+  if (key < 0) return GROUND_COLOR;
+  const ft = key * 1000;
+  let i = 0;
+  while (i < ALT_STOPS.length - 2 && ft > ALT_STOPS[i + 1][0]) i++;
+  const [f0, c0] = ALT_STOPS[i], [f1, c1] = ALT_STOPS[i + 1];
+  const f = Math.max(0, Math.min(1, (ft - f0) / (f1 - f0)));
+  return `rgb(${c0.map((c, j) => Math.round(c + (c1[j] - c) * f)).join(",")})`;
+}
+// Points are [lat, lon, altitude ft, on ground]. An unknown altitude (paths recorded before
+// altitude was) takes the nearest known one, or cruise if none is known.
+function fillAlt(pts) {
+  let known = null;
+  for (const p of pts) if (p[2] != null) { known = p[2]; break; }
+  for (const p of pts) { if (p[2] == null) p[2] = p[3] ? 0 : known ?? 38000; else known = p[2]; }
+  return pts;
+}
+class AltLine {
+  constructor(parent, style) { this.parent = parent; this.style = style; this.lines = []; this.keys = []; this.n = 0; }
+  _line(i, key) {
+    if (!this.lines[i]) this.lines[i] = L.polyline([], { ...this.style, color: altColor(key) });
+    else if (this.keys[i] !== key) this.lines[i].setStyle({ color: altColor(key) });
+    this.keys[i] = key;
+    if (!this.parent.hasLayer(this.lines[i])) this.parent.addLayer(this.lines[i]);
+    return this.lines[i];
+  }
+  // Replace the whole line.
+  set(pts) {
+    fillAlt(pts);
+    const runs = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const key = altKey(pts[i][2], pts[i][3]);
+      const run = runs[runs.length - 1];
+      if (run && run.key === key) run.pts.push([pts[i + 1][0], pts[i + 1][1]]);
+      else runs.push({ key, pts: [[pts[i][0], pts[i][1]], [pts[i + 1][0], pts[i + 1][1]]] });
+    }
+    runs.forEach((r, i) => this._line(i, r.key).setLatLngs(r.pts));
+    for (let i = runs.length; i < this.n; i++) this.parent.removeLayer(this.lines[i]);
+    this.n = runs.length;
+    this.last = pts.length ? pts[pts.length - 1] : null;
+  }
+  // Add a point at the end: cheap, for a line that grows a point at a time.
+  add(p) {
+    fillAlt([p]);
+    const prev = this.last;
+    this.last = p;
+    if (!prev) return;
+    const key = altKey(prev[2], prev[3]);
+    if (this.n && this.keys[this.n - 1] === key) this.lines[this.n - 1].addLatLng([p[0], p[1]]);
+    else this._line(this.n++, key).setLatLngs([[prev[0], prev[1]], [p[0], p[1]]]);
+  }
+}
+
 // Your aircraft: white with a blue halo and a size up, so it stands out from traffic (amber for
 // the sim's, green for VATSIM) and from the blue route and trail. Its own pane keeps it on top.
 map.createPane("ownship").style.zIndex = 640;
@@ -122,7 +181,8 @@ const PLANE_SVG = `<svg class="plane" viewBox="0 0 24 24" width="40" height="40"
   stroke-linejoin="round" d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>`;
 const planeIcon = L.divIcon({ className: "", html: PLANE_SVG, iconSize: [40, 40], iconAnchor: [20, 20] });
 let planeMarker = null;
-const trail = L.polyline([], { color: "#38bdf8", weight: 3, opacity: 0.8 }).addTo(map);
+const trail = new AltLine(map, { weight: 3, opacity: 0.85, interactive: false });
+let trailPts = [];  // [lat, lon, alt_ft, on ground]
 let trailFlightId = null;
 let follow = true;
 let firstFix = true;
@@ -223,17 +283,22 @@ function updatePlane(t, f) {
   if (f.flight_id !== trailFlightId) {
     trailFlightId = f.flight_id;
     if (f.flight_id) {
-      trail.setLatLngs([]);
+      trailPts = [];
+      trail.set([]);
       fetch(`api/flights/${f.flight_id}`).then((r) => r.ok && r.json()).then((d) => {
-        if (d && trailFlightId === d.id) trail.setLatLngs(d.track.map((p) => [p[1], p[2]]).concat(trail.getLatLngs()));
+        if (!d || trailFlightId !== d.id) return;
+        // track rows: [t, lat, lon, alt_ft, gs_kt, vs_fpm, hdg, on_ground]
+        trailPts = d.track.map((p) => [p[1], p[2], p[3], !!p[7]]).concat(trailPts);
+        trail.set(trailPts);
       });
     }
   }
-  const pts = trail.getLatLngs();
-  const lastPt = pts[pts.length - 1];
+  const pt = [t.lat, t.lon, t.alt_ft, !!t.on_ground];
+  const lastPt = trailPts[trailPts.length - 1];
+  const moved = lastPt ? L.latLng(lastPt[0], lastPt[1]).distanceTo(ll) : Infinity;
   // A jump of more than 50 km between updates is a teleport (a new flight or slew): start over.
-  if (lastPt && !f.flight_id && lastPt.distanceTo(ll) > 50e3) trail.setLatLngs([ll]);
-  else if (!lastPt || lastPt.distanceTo(ll) > 30) trail.addLatLng(ll);
+  if (lastPt && !f.flight_id && moved > 50e3) { trailPts = [pt]; trail.set(trailPts); }
+  else if (moved > 30) { trailPts.push(pt); trail.add(pt); }
   if (view === "live" && (follow || firstFix)) {
     if (firstFix) map.setView(ll, 11); else map.panTo(ll, { animate: true, duration: 0.25 });
     firstFix = false;
@@ -878,6 +943,10 @@ function renderLegend() {
   if (map.hasLayer(metarLayer)) {
     parts.push(`<div class="cats">${Object.entries(FLT_CAT).map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join("")}</div>`);
   }
+  if (trafficPopup?.fixedLine) {
+    const stops = [-1, 0, 5, 10, 18, 25, 32, 38].map((k) => altColor(k));
+    parts.push(`<div class="altkey"><span>GND</span><b style="background:linear-gradient(90deg,${GROUND_COLOR} 0 12%,${stops.slice(1).map((c, i) => `${c} ${12 + (i * 88) / 6}%`).join(",")})"></b><span>FL380</span></div>`);
+  }
   $("wx-legend").innerHTML = parts.join("");
   $("wx-legend").classList.toggle("hidden", !parts.length);
 }
@@ -999,12 +1068,12 @@ map.on("click", (e) => {
   drawSelectedRoute(h.a);
 });
 map.on("popupclose", (e) => {
-  if (trafficPopup && e.popup === trafficPopup.popup) { trafficPopup = null; selRouteLayer.clearLayers(); }
+  if (trafficPopup && e.popup === trafficPopup.popup) { trafficPopup = null; selRouteLayer.clearLayers(); renderLegend(); }
 });
 
 // ------------------------------------------------- selected aircraft's route
-// Behind it (solid, in the aircraft's colour): where it has actually flown since FSTrack first
-// saw it, recorded by the server.
+// Behind it (solid, coloured by altitude): where it has actually flown, recorded by the server
+// (and for VATSIM pilots by FSTrack's recorder, from their takeoff).
 // Ahead of it (dashed): a line to its arrival airport, only when it has one. Departure and
 // arrival come from VATSIM's flight plan or MSFS's AI traffic; neither gives the waypoints'
 // positions, so lines to airports follow the great circle, as aircraft do.
@@ -1058,7 +1127,7 @@ const TRAIL_REFRESH_MS = 3000;
 function unwrapBack(pts) {
   for (let i = pts.length - 2; i >= 0; i--) {
     const next = pts[i + 1][1];
-    pts[i] = [pts[i][0], pts[i][1] + 360 * Math.round((next - pts[i][1]) / 360)];
+    pts[i] = [pts[i][0], pts[i][1] + 360 * Math.round((next - pts[i][1]) / 360), ...pts[i].slice(2)];
   }
   return pts;
 }
@@ -1086,7 +1155,7 @@ function recentPath(a, fromT) {
   const pts = [];
   for (let t = Math.max(fromT, e.samples[0].t); t < a.shownAt; t += 1) {
     const p = pathPosition(e.samples, t);
-    pts.push([p.lat, p.lon]);
+    pts.push([p.lat, p.lon, p.alt_ft, p.ground]);
   }
   return pts;
 }
@@ -1110,7 +1179,10 @@ async function drawSelectedRoute(a) {
   sel.firstDir = reached.length > 1
     ? (Math.atan2((reached[1][1] - reached[0][1]) * Math.cos((reached[0][0] * Math.PI) / 180), reached[1][0] - reached[0][0]) * 180) / Math.PI
     : null;
-  sel.fixed = smoothLine(unwrapBack(reached.map((t) => [t[0], t[1]])));
+  // Longitudes continuous up to where the aircraft is drawn now, so it meets the moving end.
+  const now = sel.last || a;
+  sel.fixed = unwrapBack([...trailCurve(reached), [now.lat, now.lon]]).slice(0, -1);
+  const hadKey = !!sel.fixedLine;
   sel.dep = dep;
   sel.arr = arr;
 
@@ -1120,12 +1192,18 @@ async function drawSelectedRoute(a) {
     fillColor: "#0b1220", fillOpacity: 1, interactive: false })
     .bindTooltip(esc(ap.ident), { permanent: true, direction: "right", offset: [6, 0], className: "sel-apt-label" })
     .addTo(selRouteLayer);
-  sel.estLine = L.polyline([], { ...line, weight: 2.5, opacity: 0.4 }).addTo(selRouteLayer);
-  sel.behindLine = L.polyline([], { ...line, weight: 2.5, opacity: 0.9 }).addTo(selRouteLayer);
-  sel.aheadLine = arr ? L.polyline([], { ...line, weight: 2, opacity: 0.75, dashArray: "6 6" }).addTo(selRouteLayer) : null;
+  sel.estLine = L.polyline([], { ...line, color: "#94a3b8", weight: 2.5, opacity: 0.45, dashArray: "2 5" }).addTo(selRouteLayer);
+  // The recorded path (long, set here) and its newest end (short, moved on every frame), both
+  // coloured by altitude.
+  const flown = { pane: "selroute", interactive: false, weight: 3, opacity: 0.95 };
+  sel.fixedLine = new AltLine(selRouteLayer, flown);
+  sel.fixedLine.set(sel.fixed);
+  sel.behindLine = new AltLine(selRouteLayer, flown);
+  sel.aheadLine = arr ? L.polyline([], { ...line, color: "#cbd5e1", weight: 2, opacity: 0.6, dashArray: "6 6" }).addTo(selRouteLayer) : null;
   sel.depMarker = dep ? apMarker(dep) : null;
   sel.arrMarker = arr ? apMarker(arr) : null;
   updateSelectedRoute(sel.last || a);
+  if (!hadKey) renderLegend();
 }
 
 // Move the line's newest end to where the aircraft is drawn now. Cheap: runs on every frame.
@@ -1162,22 +1240,24 @@ function updateSelectedRoute(a) {
   if (!sel) return;
   sel.last = a;
   if (!sel.behindLine) return;
-  const here = [a.lat, a.lon];
-  let behind = [...sel.fixed, ...recentPath(a, sel.fixedT), here];
-  const start = { lat: behind[0][0], lon: behind[0][1] };
+  const here = [a.lat, a.lon, a.alt_ft, !!a.on_ground];
+  const fixedEnd = sel.fixed.length ? [sel.fixed[sel.fixed.length - 1]] : [];
+  const tail = unwrapBack([...fixedEnd, ...recentPath(a, sel.fixedT), here]);
+  sel.behindLine.set(tail.length > 1 ? tail : []);
+  const first = sel.fixed.length ? sel.fixed[0] : tail[0];
+  const start = { lat: first[0], lon: first[1] };
   const fromDep = sel.dep && distNm(sel.dep, start) <= ROUTE_AIRPORT_NM;
-  const estimate = sel.dep && !fromDep && !(sel.firstGround ?? a.on_ground)
+  const est = sel.dep && !fromDep && !(sel.firstGround ?? a.on_ground)
     ? estimatedPath(sel.dep, start, sel.firstDir ?? a.heading) : [];
-  // Unwrap the estimate and the real path together, from the aircraft back, then split them.
-  const all = unwrapBack([...estimate.slice(0, -1), ...behind]);
-  const est = all.slice(0, Math.max(estimate.length - 1, 0));
-  behind = all.slice(est.length);
-  sel.behindLine.setLatLngs(behind.length > 1 ? behind : []);
-  sel.estLine.setLatLngs(est.length ? [...est, behind[0]] : []);
+  if (est.length) {  // shift it so it ends exactly at the start of the recorded path
+    const shift = first[1] - est[est.length - 1][1];
+    for (const p of est) p[1] += shift;
+  }
+  sel.estLine.setLatLngs(est);
   // Its departure airport is marked once it has left (never with a line to the airport's centre:
   // the recorded path already starts where the aircraft really was, at its gate or the runway).
   showIf(sel.depMarker, est.length > 0 || (fromDep && distNm(sel.dep, a) > ROUTE_AIRPORT_NM));
-  sel.depMarker?.setLatLng(est.length ? est[0] : [sel.dep.lat, sel.dep.lon + 360 * Math.round((behind[0][1] - sel.dep.lon) / 360)]);
+  sel.depMarker?.setLatLng(est.length ? est[0] : [sel.dep.lat, sel.dep.lon + 360 * Math.round((first[1] - sel.dep.lon) / 360)]);
   const arrived = sel.arr && a.on_ground && distNm(sel.arr, a) <= ARRIVED_NM;
   showIf(sel.aheadLine, sel.arr && !arrived);
   showIf(sel.arrMarker, sel.arr && !arrived);
@@ -1293,8 +1373,8 @@ const vatsimMotion = {
     for (const p of list) {
       const t = p.reported ?? built;
       const old = this.pilots.get(p.id);
-      let samples = old ? old.samples : p.prev ? [{ ...p.prev, t: p.prev.reported }] : [];
-      const s = { lat: p.lat, lon: p.lon, alt_ft: p.alt_ft, heading: p.heading, ground_speed_kt: p.ground_speed_kt, t };
+      let samples = old ? old.samples : p.prev ? [{ ...p.prev, ground: !!p.on_ground, t: p.prev.reported }] : [];
+      const s = { lat: p.lat, lon: p.lon, alt_ft: p.alt_ft, heading: p.heading, ground_speed_kt: p.ground_speed_kt, ground: !!p.on_ground, t };
       const lastS = samples[samples.length - 1];
       if (!lastS || !(lastS.t > 0)) samples = [s];
       else if (t > lastS.t) {
@@ -1338,24 +1418,31 @@ function distNm(a, b) {
 // Where an aircraft was at time `at`, on the path through its reported positions `samples`.
 function pathPosition(samples, at) {
   const first = samples[0], lastS = samples[samples.length - 1];
-  const hold = (s) => ({ lat: s.lat, lon: s.lon, alt_ft: s.alt_ft, heading: s.heading });
+  const hold = (s) => ({ lat: s.lat, lon: s.lon, alt_ft: s.alt_ft, heading: s.heading, ground: s.ground });
   if (samples.length < 2 || at <= first.t) return hold(first);
   if (at >= lastS.t) return hold(lastS);
   let i = 0;
   while (samples[i + 1].t <= at) i++;
   const A = samples[i], B = samples[i + 1];
-  const span = B.t - A.t, f = (at - A.t) / span;
-  // A cubic (Hermite) curve in miles on a local flat map, leaving A along A's heading and speed
-  // and arriving at B along B's; a straight line if those don't fit the distance flown.
+  return pathBetween(A, B, (at - A.t) / (B.t - A.t));
+}
+
+// The point a fraction f of the way from report A to report B (each with lat, lon, heading,
+// ground_speed_kt, t): a cubic (Hermite) curve in miles on a local flat map, leaving A along
+// A's heading and speed and arriving at B along B's, so turns and taxi bends are curves. A
+// straight line if those don't fit the distance between them at all.
+function pathBetween(A, B, f) {
+  const span = Math.max(B.t - A.t, 0.001);
   const k = Math.cos((A.lat * Math.PI) / 180);
   const bx = ((((B.lon - A.lon + 540) % 360) - 180) * 60) * k, by = (B.lat - A.lat) * 60;
   const chord = Math.hypot(bx, by);
   const vel = (s) => {
-    const nm = (s.ground_speed_kt * span) / 3600, h = (s.heading * Math.PI) / 180;
+    const nm = ((s.ground_speed_kt || 0) * span) / 3600, h = (s.heading * Math.PI) / 180;
     return [nm * Math.sin(h), nm * Math.cos(h)];
   };
   let [ax1, ay1] = vel(A), [bx1, by1] = vel(B);
-  const curve = chord > 0.05 && Math.hypot(ax1, ay1) < chord * 1.5 + 0.2 && Math.hypot(bx1, by1) < chord * 1.5 + 0.2;
+  // A U-turn's path is ~1.6 times the gap between its ends, so allow well over that.
+  const curve = chord > 0.005 && Math.hypot(ax1, ay1) < chord * 3 + 0.2 && Math.hypot(bx1, by1) < chord * 3 + 0.2;
   if (!curve) { ax1 = bx; ay1 = by; bx1 = bx; by1 = by; }  // the curve's straight-line case
   const f2 = f * f, f3 = f2 * f;
   const h10 = f3 - 2 * f2 + f, h01 = -2 * f3 + 3 * f2, h11 = f3 - f2;
@@ -1366,9 +1453,30 @@ function pathPosition(samples, at) {
   return {
     lat: A.lat + y / 60,
     lon: ((lon + 540) % 360) - 180,
-    alt_ft: A.alt_ft + (B.alt_ft - A.alt_ft) * f,
+    alt_ft: A.alt_ft == null || B.alt_ft == null ? A.alt_ft ?? B.alt_ft : A.alt_ft + (B.alt_ft - A.alt_ft) * f,
+    ground: f < 0.5 ? A.ground : B.ground,
     heading: Math.hypot(dx, dy) > 1e-6 ? ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360 : B.heading,
   };
+}
+
+// A recorded trail ([lat, lon, t, ground, heading, kt, ft] points) as a dense line along the same
+// curves, [lat, lon, ft, on ground]: a point every ~40 m, at most 16 between two recorded points.
+function trailCurve(points) {
+  const pts = points.map((p) => ({ lat: p[0], lon: p[1], t: p[2], ground: !!p[3], heading: p[4] ?? 0, ground_speed_kt: p[5] ?? 0,
+    alt_ft: p[6] ?? null }));
+  const out = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const A = pts[i], B = pts[i + 1];
+    const arc = Math.max(distNm(A, B), ((A.ground_speed_kt + B.ground_speed_kt) / 2) * (B.t - A.t) / 3600);
+    const n = Math.max(1, Math.min(16, Math.ceil(arc / 0.02)));
+    for (let j = 0; j < n; j++) {
+      const p = j ? pathBetween(A, B, j / n) : A;
+      out.push([p.lat, p.lon, p.alt_ft, p.ground]);
+    }
+  }
+  const z = pts[pts.length - 1];
+  if (z) out.push([z.lat, z.lon, z.alt_ft, z.ground]);
+  return out;
 }
 
 map.on("overlayadd overlayremove", (e) => {

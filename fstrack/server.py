@@ -238,10 +238,12 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
             raise HTTPException(503, str(exc)) from exc
 
     @app.get("/api/trail/{aircraft_id}")
-    def trail(aircraft_id: str) -> dict:
-        """Where another aircraft (sim traffic or a VATSIM pilot) has been since FSTrack saw it."""
-        trails = vatsim.trails if aircraft_id.startswith("vatsim-") else service.trails
-        return {"points": trails.get(aircraft_id)}
+    async def trail(aircraft_id: str) -> dict:
+        """Where another aircraft has been: sim traffic since FSTrack saw it; VATSIM pilots from
+        takeoff, with FSTrack's recorder."""
+        if aircraft_id.startswith("vatsim-"):
+            return {"points": await asyncio.to_thread(vatsim.full_trail, aircraft_id)}
+        return {"points": service.trails.get(aircraft_id)}
 
     @app.get("/api/vatsim/atc")
     async def vatsim_controllers() -> dict:

@@ -1,0 +1,17 @@
+{
+  "name": "vatsim-recorder",
+  "version": "1.0.0",
+  "description": "FSTrack's VATSIM recorder (Cloudflare Worker)",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "type": "module",
+  "devDependencies": {
+    "wrangler": "^4.172.0"
+  },
+  "allowScripts": {
+    "workerd@1.20261207.1": true,
+    "esbuild@0.28.2": true
+  }
+}

@@ -91,7 +91,7 @@ class StandaloneApi:
             ("GET", r(r"/api/vatsim/atc"), lambda q, b: self._vatsim(self.vatsim_atc.current)),
             # No sim here, so only VATSIM pilots have trails.
             ("GET", r(r"/api/trail/(?P<aircraft_id>[^/]+)"),
-             lambda q, b, aircraft_id: {"points": self.vatsim.trails.get(aircraft_id)}),
+             lambda q, b, aircraft_id: {"points": self.vatsim.full_trail(aircraft_id)}),
             ("GET", r(r"/api/flights"), lambda q, b: []),  # the logbook is on the PC
         ]
 

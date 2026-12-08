@@ -84,7 +84,8 @@ class TrackerService:
             log.exception("Reading traffic from %s failed", src.label)
             found = []
         now = time.time()
-        self.trails.update((a.id, a.lat, a.lon, now, a.on_ground) for a in found)
+        self.trails.update((a.id, a.lat, a.lon, now, a.on_ground, a.heading, a.ground_speed_kt, a.alt_ft)
+                           for a in found)
         with self.lock:
             me = self.latest
         if me is not None:

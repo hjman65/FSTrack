@@ -15,10 +15,12 @@ import threading
 import time
 from datetime import datetime, timezone
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 
 from . import __version__
+from .models import haversine_nm
 from .trails import Trails
 
 log = logging.getLogger(__name__)
@@ -30,6 +32,14 @@ REFRESH_S = 15.0  # how often VATSIM regenerates the feed
 # "not modified" with an empty reply, so this costs almost nothing and picks up each new feed
 # within seconds of it appearing, instead of up to 15 s late.
 CHECK_S = 3.0
+# FSTrack's own recorder (cloud/vatsim-recorder, a Cloudflare Worker) keeps every VATSIM pilot's
+# positions round the clock, a point a minute for the last 20 hours, so a pilot's line can go
+# back to their takeoff even if FSTrack wasn't open then. Empty: don't use it.
+# Its source and deployment steps are in cloud/vatsim-recorder.
+RECORDER_URL = "https://fstrack-vatsim-recorder.vatsim-recorder.workers.dev"
+HISTORY_CACHE_S = 60.0
+JOIN_GAP_S = 20 * 60  # the recorder's history and FSTrack's own trail must be the same flight:
+JOIN_JUMP_NM = 50.0  # no longer apart than this in time or distance
 BACKGROUND_REFRESH_S = 60.0  # recording trails while no map is showing VATSIM
 BACKGROUND_TICK_S = 5.0
 STATUS_REFRESH_S = 6 * 3600
@@ -72,6 +82,17 @@ def _get_feed(url: str, since: str | None, timeout: float = 20.0) -> tuple[dict 
         raise VatsimError(f"VATSIM data unavailable: {exc}") from exc
     except Exception as exc:  # noqa: BLE001
         raise VatsimError(f"VATSIM data unavailable: {exc}") from exc
+
+
+def _get_history(callsign: str, timeout: float = 5.0) -> list[list[float]]:
+    """A pilot's latest flight from FSTrack's recorder, as trail points [lat, lon, t, ground, heading, kt, ft]."""
+    url = f"{RECORDER_URL}/track/{urllib.parse.quote(callsign, safe='')}"
+    req = urllib.request.Request(url, headers={"User-Agent": f"FSTrack/{__version__}", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed https host
+            return list(json.loads(r.read()).get("points") or [])
+    except Exception as exc:  # noqa: BLE001
+        raise VatsimError(f"VATSIM history unavailable: {exc}") from exc
 
 
 def _sample(p: dict) -> dict:
@@ -140,8 +161,12 @@ def _lon(x: float) -> float:
 
 
 class Vatsim:
-    def __init__(self, get_json=_get_json, clock=time.time, get_feed=None):
+    def __init__(self, get_json=_get_json, clock=time.time, get_feed=None, get_history=None):
         self._get = get_json
+        # Tests pass their own; by default the recorder, if FSTrack has one.
+        self._get_history = get_history or (_get_history if RECORDER_URL else None)
+        self._history: dict[str, tuple[float, list]] = {}  # callsign -> (fetched at, points)
+        self._history_lock = threading.Lock()
         if get_feed is None:  # tests pass a plain get_json: fetch the feed with it, unconditionally
             get_feed = _get_feed if get_json is _get_json else (lambda url, since: (get_json(url), None))
         self._get_feed = get_feed
@@ -203,7 +228,8 @@ class Vatsim:
             self._pilots, self._atc, self._updated = pilots, atc, updated
             self._fetched_at, self._error, self._last_modified = self._clock(), None, last_modified
             now = self._clock()
-            self.trails.update((p["id"], p["lat"], p["lon"], p["reported"] or now, p["on_ground"]) for p in pilots)
+            self.trails.update((p["id"], p["lat"], p["lon"], p["reported"] or now, p["on_ground"], p["heading"],
+                                p["ground_speed_kt"], p["alt_ft"]) for p in pilots)
 
     def record_in_background(self, enabled: Callable[[], bool]) -> None:
         """Keep fetching the feed while enabled() says so, so every pilot's trail is recorded from
@@ -233,6 +259,43 @@ class Vatsim:
 
     def stop(self) -> None:
         self._stop.set()
+
+    def history(self, callsign: str) -> list[list[float]]:
+        """A pilot's flight so far from FSTrack's recorder, cached for a minute. [] if unavailable."""
+        if not self._get_history or not callsign:
+            return []
+        now = self._clock()
+        with self._history_lock:
+            hit = self._history.get(callsign)
+            if hit and now - hit[0] < HISTORY_CACHE_S:
+                return hit[1]
+        try:
+            points = self._get_history(callsign)
+        except VatsimError as exc:
+            log.info("%s", exc)
+            points = []  # cached too: don't ask again on every redraw while it's down
+        with self._history_lock:
+            self._history = {k: v for k, v in self._history.items() if now - v[0] < HISTORY_CACHE_S}
+            self._history[callsign] = (now, points)
+        return points
+
+    def full_trail(self, pilot_id: str) -> list[list[float]]:
+        """Where a VATSIM pilot has been: the recorder's history (a point a minute, from their
+        takeoff) up to where FSTrack's own trail (every report, since FSTrack saw them) begins."""
+        own = self.trails.get(pilot_id)
+        history = self.history(pilot_id.removeprefix("vatsim-"))
+        if not history:
+            return own
+        if not own:
+            return history
+        first = own[0]
+        earlier = [p for p in history if p[2] < first[2] - 1]
+        if not earlier:
+            return own
+        last = earlier[-1]
+        if first[2] - last[2] > JOIN_GAP_S or haversine_nm(last[0], last[1], first[0], first[1]) > JOIN_JUMP_NM:
+            return own  # not the same flight
+        return earlier + own
 
     def atc(self) -> tuple[str | None, list[dict]]:
         """(feed timestamp, every online controller and ATIS station)."""

@@ -1,0 +1,12 @@
+{
+  // FSTrack's VATSIM recorder. Deploy with: npx wrangler deploy
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fstrack-vatsim-recorder",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "triggers": { "crons": ["* * * * *"] },
+  "durable_objects": { "bindings": [{ "name": "RECORDER", "class_name": "Recorder" }] },
+  // SQLite-backed Durable Objects are the kind included in the free plan.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Recorder"] }],
+  "observability": { "enabled": true }
+}

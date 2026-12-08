@@ -75,19 +75,25 @@ adds very little delay of its own.
 **Flight paths**
 
 Click any aircraft, in either traffic overlay, to see its flight path. A solid line shows where it
-has flown since FSTrack first saw it, taxi turns included. If FSTrack first saw it in the air, a
-fainter line estimates the part before that, from its departure airport curving into the real
-path. A dashed line leads on to its arrival airport, when it has one, until it has landed there. Click anywhere else on the map and the lines go away. Departure and
-arrival come from the pilot's VATSIM flight plan, or for MSFS's own AI traffic, from MSFS. Only
-the airports are drawn, not the waypoints between them. Your own aircraft always has its line
-behind it.
+has flown, taxi turns included, coloured by altitude: green on the ground, then cyan after
+takeoff through blue and indigo to purple at cruise (FL380 and up). A key shows in the corner
+while a path is shown. If FSTrack first saw it in the air, a faint grey dotted line estimates the
+part before that, from its departure airport curving into the real path. A dashed grey line leads
+on to its arrival airport, when it has one, until it has landed there. Click anywhere else on the
+map and the lines go away. Departure and arrival come from the pilot's VATSIM flight plan, or for
+MSFS's own AI traffic, from MSFS. Only the airports are drawn, not the waypoints between them.
+Your own aircraft always has its line behind it, in the same altitude colours.
 
-Neither the sims nor VATSIM keep where an aircraft has been, so FSTrack records it while it runs.
-A line therefore starts when FSTrack first saw the aircraft. For VATSIM pilots, FSTrack keeps
-recording in the background even with the overlay off, checking about once a minute (around
-20 MB of downloads an hour). Anyone who takes off after you start FSTrack has their whole path.
-To stop the background downloads, untick **Record VATSIM flight paths in the background** in
-Settings.
+Neither the sims nor VATSIM keep where an aircraft has been, so it's recorded as it flies:
+
+- **VATSIM pilots:** FSTrack's own recorder, a small service that runs around the clock
+  ([cloud/vatsim-recorder](cloud/vatsim-recorder)), keeps every pilot's positions for 20 hours, a
+  point a minute. So a pilot's line goes back to their takeoff even if FSTrack wasn't open then.
+  From the moment FSTrack sees them, it adds its own, finer recording (every 15 seconds). FSTrack
+  also keeps recording in the background with the overlay off, checking about once a minute
+  (around 20 MB of downloads an hour). To stop that, untick **Record VATSIM flight paths in the
+  background** in Settings.
+- **Sim traffic:** recorded from when FSTrack first saw the aircraft.
 
 The **VATSIM ATC** overlay is off by default. It shows who is controlling on VATSIM right now,
 worldwide:
