@@ -87,7 +87,7 @@ class StandaloneApi:
             ("GET", r(r"/api/wx/radar"), lambda q, b: self._wx(self.weather.radar)),
             ("GET", r(r"/api/wx/metars"), lambda q, b: self._wx(self.weather.metars, *_box(q))),
             ("GET", r(r"/api/wx/sigmets"), lambda q, b: self._wx(self.weather.sigmets)),
-            ("GET", r(r"/api/vatsim"), lambda q, b: self._vatsim(self.vatsim.pilots_in, *_box(q))),
+            ("GET", r(r"/api/vatsim"), lambda q, b: self._vatsim(self.vatsim.pilots_in, *_box(q), q.get("since"))),
             ("GET", r(r"/api/vatsim/atc"), lambda q, b: self._vatsim(self.vatsim_atc.current)),
             # No sim here, so only VATSIM pilots have trails.
             ("GET", r(r"/api/trail/(?P<aircraft_id>[^/]+)"),

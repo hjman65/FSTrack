@@ -1069,6 +1069,7 @@ function unwrapBack(pts) {
 
 async function drawSelectedRoute(a) {
   const sel = trafficPopup;
+  sel.drawnAt = Date.now();
   const [dep, arr, trail] = await Promise.all([airportPos(a.departure), airportPos(a.arrival), selectedTrail(sel)]);
   if (trafficPopup !== sel) return;  // closed, or another aircraft picked, while we waited
   selRouteLayer.clearLayers();
@@ -1079,7 +1080,8 @@ async function drawSelectedRoute(a) {
     .bindTooltip(esc(ap.ident), { permanent: true, direction: "right", offset: [6, 0], className: "sel-apt-label" })
     .addTo(selRouteLayer);
 
-  const behind = [...trail, here];
+  // VATSIM pilots are drawn a little in the past: leave out the trail they haven't reached yet.
+  const behind = [...trail.filter((t) => a.shownAt == null || t[2] <= a.shownAt).map((t) => [t[0], t[1]]), here];
   if (dep) behind.unshift(...greatCircle(behind[0], [dep.lat, dep.lon]).slice(1).reverse());
   unwrapBack(behind);
   if (behind.length > 1) L.polyline(behind, { ...line, weight: 2.5, opacity: 0.9 }).addTo(selRouteLayer);
@@ -1110,7 +1112,8 @@ function trafficRenderer(layer, color, labelColor, details) {
         const pop = trafficPopup.popup;
         if (a && map.hasLayer(pop)) {
           pop.setLatLng([a.lat, a.lon]).setContent(details(a));
-          drawSelectedRoute(a);
+          // VATSIM pilots move ten times a second; redrawing their route once a second is plenty.
+          if (Date.now() - (trafficPopup.drawnAt || 0) >= 1000) drawSelectedRoute(a);
         }
       }
     },
@@ -1125,14 +1128,21 @@ const VATSIM_ATTR = 'Traffic &amp; ATC: <a href="https://vatsim.net">VATSIM</a>'
 const vatsimLayer = L.layerGroup([], { attribution: VATSIM_ATTR });
 const vatsimTraffic = trafficRenderer(vatsimLayer, "#4ade80", "#bbf7d0", vatsimDetails);
 let vatsimTimer = null;
+let vatsimHave = null;  // { box, updated } of the pilots the map has, to ask only for changes
 async function refreshVatsim() {
   if (!map.hasLayer(vatsimLayer)) return;
   const b = map.getBounds().pad(0.25);
+  const box = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].join();
   const q = new URLSearchParams({ south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() });
+  if (vatsimHave?.box === box) q.set("since", vatsimHave.updated);
   try {
     const r = await fetch(`api/vatsim?${q}`);
     if (!r.ok) throw new Error();
     const d = await r.json();
+    vatsimMotion.clock(d.now);
+    if (d.unchanged) return;
+    vatsimMotion.feedArrived(d.updated, d.now, vatsimHave !== null && vatsimHave.updated !== d.updated);
+    vatsimHave = { box, updated: d.updated };
     // On VATSIM you're in the feed too: don't draw a green copy of yourself. The feed lags up to
     // ~30 s, so allow for the distance flown since; take only the closest match (or your callsign).
     const me = lastSnapshot?.telemetry;
@@ -1148,13 +1158,123 @@ async function refreshVatsim() {
       }
       pilots = pilots.filter((p) => p !== twin);
     }
-    vatsimTraffic.render(pilots);
+    vatsimMotion.update(pilots, d.updated);
     setMapStatus("vatsim", d.total > d.pilots.length ? `VATSIM: showing ${d.pilots.length} of ${d.total}, zoom in for all` : null);
   } catch {
     setMapStatus("vatsim", "VATSIM unavailable");
   }
 }
 onMapMoved(refreshVatsim, 1500);
+
+// VATSIM publishes each pilot's position about every 15 s, and only the latest. Pilots are drawn
+// moving along the path between their real reported positions, played back a little behind real
+// time so that there's always a next real position to move towards: nothing is guessed, so they
+// stay on the path they actually flew. Between two reports the path bends to match the heading
+// and speed at each end, so turns look like turns.
+//
+// How far behind is measured, not fixed: the time between a pilot's report and VATSIM building
+// the feed, plus the 15 s until the next feed, plus how late feeds reach FSTrack (VATSIM's
+// servers make each feed available about 15-20 s after building it; FSTrack checks every 3 s).
+const VATSIM_FRAME_MS = 100;
+const VATSIM_FEED_S = 15;
+const vatsimEpoch = (iso) => (iso ? Date.parse(`${iso.slice(0, 19)}Z`) / 1000 : NaN);
+const vatsimMotion = {
+  pilots: new Map(),  // id -> { p: latest data, samples: real positions, oldest first, with t (Unix s) }
+  offset: 0,  // FSTrack's clock minus this device's, s
+  pickup: 20,  // how long after VATSIM builds a feed FSTrack has it, s (measured; this is a typical start)
+  lag: null,  // how far behind FSTrack's clock pilots are drawn, s; eases towards target
+  target: null,
+  last: 0,
+  clock(serverNow) { if (serverNow) this.offset = serverNow - Date.now() / 1000; },
+  now() { return Date.now() / 1000 + this.offset; },
+  // A new feed seen while checking for one tells us how late feeds arrive.
+  feedArrived(updated, serverNow, fresh) {
+    const late = serverNow - vatsimEpoch(updated);
+    if (fresh && late > 0 && late < 60) this.pickup = 0.7 * this.pickup + 0.3 * late;
+  },
+  update(list, updated) {
+    const built = vatsimEpoch(updated);
+    const next = new Map(), spread = [];
+    for (const p of list) {
+      const t = p.reported ?? built;
+      const old = this.pilots.get(p.id);
+      let samples = old ? old.samples : p.prev ? [{ ...p.prev, t: p.prev.reported }] : [];
+      const s = { lat: p.lat, lon: p.lon, alt_ft: p.alt_ft, heading: p.heading, ground_speed_kt: p.ground_speed_kt, t };
+      const lastS = samples[samples.length - 1];
+      if (!lastS || !(lastS.t > 0)) samples = [s];
+      else if (t > lastS.t) {
+        // A jump much further than its speed allows is a reconnect or a slew: start again there.
+        const maxNm = (Math.max(p.ground_speed_kt, lastS.ground_speed_kt, 60) * (t - lastS.t)) / 3600 * 2 + 5;
+        samples = distNm(lastS, s) > maxNm ? [s] : [...samples, s].slice(-5);
+      }
+      next.set(p.id, { p, samples });
+      if (!p.on_ground && p.reported && built > 0) spread.push(built - p.reported);
+    }
+    this.pilots = next;
+    if (spread.length) {  // late enough for 9 in 10 pilots to have their next report in time
+      spread.sort((x, y) => x - y);
+      this.target = Math.max(0, spread[Math.floor(spread.length * 0.9)]) + VATSIM_FEED_S + this.pickup + 2;
+      if (this.lag == null) this.lag = this.target;
+    }
+    this.frame();
+  },
+  frame() {
+    if (!map.hasLayer(vatsimLayer) || document.hidden || this.lag == null) return;
+    const wall = Date.now() / 1000;
+    const dt = Math.min(wall - (this.last || wall), 1);
+    this.last = wall;
+    // Change speed gently (at most 20 %) to reach a new lag, so nobody visibly jumps.
+    this.lag += Math.max(-0.2 * dt, Math.min(0.2 * dt, this.target - this.lag));
+    const at = this.now() - this.lag;
+    const list = [];
+    for (const { p, samples } of this.pilots.values()) list.push({ ...p, ...pathPosition(samples, at), shownAt: at });
+    vatsimTraffic.render(list);
+  },
+  clear() { this.pilots.clear(); this.lag = null; this.last = 0; },
+};
+setInterval(() => vatsimMotion.frame(), VATSIM_FRAME_MS);
+
+function distNm(a, b) {
+  const k = Math.cos((a.lat * Math.PI) / 180);
+  const dLon = ((b.lon - a.lon + 540) % 360) - 180;
+  return Math.hypot(dLon * 60 * k, (b.lat - a.lat) * 60);
+}
+
+// Where an aircraft was at time `at`, on the path through its reported positions `samples`.
+function pathPosition(samples, at) {
+  const first = samples[0], lastS = samples[samples.length - 1];
+  const hold = (s) => ({ lat: s.lat, lon: s.lon, alt_ft: s.alt_ft, heading: s.heading });
+  if (samples.length < 2 || at <= first.t) return hold(first);
+  if (at >= lastS.t) return hold(lastS);
+  let i = 0;
+  while (samples[i + 1].t <= at) i++;
+  const A = samples[i], B = samples[i + 1];
+  const span = B.t - A.t, f = (at - A.t) / span;
+  // A cubic (Hermite) curve in miles on a local flat map, leaving A along A's heading and speed
+  // and arriving at B along B's; a straight line if those don't fit the distance flown.
+  const k = Math.cos((A.lat * Math.PI) / 180);
+  const bx = ((((B.lon - A.lon + 540) % 360) - 180) * 60) * k, by = (B.lat - A.lat) * 60;
+  const chord = Math.hypot(bx, by);
+  const vel = (s) => {
+    const nm = (s.ground_speed_kt * span) / 3600, h = (s.heading * Math.PI) / 180;
+    return [nm * Math.sin(h), nm * Math.cos(h)];
+  };
+  let [ax1, ay1] = vel(A), [bx1, by1] = vel(B);
+  const curve = chord > 0.05 && Math.hypot(ax1, ay1) < chord * 1.5 + 0.2 && Math.hypot(bx1, by1) < chord * 1.5 + 0.2;
+  if (!curve) { ax1 = bx; ay1 = by; bx1 = bx; by1 = by; }  // the curve's straight-line case
+  const f2 = f * f, f3 = f2 * f;
+  const h10 = f3 - 2 * f2 + f, h01 = -2 * f3 + 3 * f2, h11 = f3 - f2;
+  const x = h10 * ax1 + h01 * bx + h11 * bx1, y = h10 * ay1 + h01 * by + h11 * by1;
+  const d10 = 3 * f2 - 4 * f + 1, d01 = -6 * f2 + 6 * f, d11 = 3 * f2 - 2 * f;
+  const dx = d10 * ax1 + d01 * bx + d11 * bx1, dy = d10 * ay1 + d01 * by + d11 * by1;
+  const lon = A.lon + x / 60 / Math.max(k, 0.01);
+  return {
+    lat: A.lat + y / 60,
+    lon: ((lon + 540) % 360) - 180,
+    alt_ft: A.alt_ft + (B.alt_ft - A.alt_ft) * f,
+    heading: Math.hypot(dx, dy) > 1e-6 ? ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360 : B.heading,
+  };
+}
 
 map.on("overlayadd overlayremove", (e) => {
   const on = e.type === "overlayadd";
@@ -1163,8 +1283,12 @@ map.on("overlayadd overlayremove", (e) => {
     if (on) simTraffic.render(lastSnapshot?.traffic);
   } else if (e.layer === vatsimLayer) {
     vatsimTraffic.clear();
+    vatsimMotion.clear();
+    vatsimHave = null;
     clearInterval(vatsimTimer);
-    if (on) { refreshVatsim(); vatsimTimer = setInterval(refreshVatsim, 15e3); } else setMapStatus("vatsim", null);
+    // Asking every 2 s picks up each new feed soon after FSTrack has it. When nothing has
+    // changed the answer is a few bytes.
+    if (on) { refreshVatsim(); vatsimTimer = setInterval(refreshVatsim, 2e3); } else setMapStatus("vatsim", null);
   }
 });
 

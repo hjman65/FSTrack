@@ -13,6 +13,8 @@ import json
 import logging
 import threading
 import time
+from datetime import datetime, timezone
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 
@@ -24,6 +26,10 @@ log = logging.getLogger(__name__)
 STATUS_URL = "https://status.vatsim.net/status.json"  # lists the current data feed URL(s)
 DEFAULT_DATA_URL = "https://data.vatsim.net/v3/vatsim-data.json"
 REFRESH_S = 15.0  # how often VATSIM regenerates the feed
+# While a map shows VATSIM, ask whether the feed has changed this often. VATSIM's server answers
+# "not modified" with an empty reply, so this costs almost nothing and picks up each new feed
+# within seconds of it appearing, instead of up to 15 s late.
+CHECK_S = 3.0
 BACKGROUND_REFRESH_S = 60.0  # recording trails while no map is showing VATSIM
 BACKGROUND_TICK_S = 5.0
 STATUS_REFRESH_S = 6 * 3600
@@ -49,6 +55,38 @@ def _get_json(url: str, timeout: float = 20.0):
         raise VatsimError(f"VATSIM data unavailable: {exc}") from exc
 
 
+def _get_feed(url: str, since: str | None, timeout: float = 20.0) -> tuple[dict | None, str | None]:
+    """(data, Last-Modified) of the feed, or (None, since) if it hasn't changed since `since`."""
+    headers = {"User-Agent": f"FSTrack/{__version__}", "Accept": "application/json", "Accept-Encoding": "gzip"}
+    if since:
+        headers["If-Modified-Since"] = since
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:  # noqa: S310
+            body = r.read()
+            if r.headers.get("Content-Encoding") == "gzip":
+                body = gzip.decompress(body)
+            return json.loads(body), r.headers.get("Last-Modified")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 304:
+            return None, since
+        raise VatsimError(f"VATSIM data unavailable: {exc}") from exc
+    except Exception as exc:  # noqa: BLE001
+        raise VatsimError(f"VATSIM data unavailable: {exc}") from exc
+
+
+def _sample(p: dict) -> dict:
+    """The parts of a pilot's earlier position the map needs to move them along their path."""
+    return {k: p[k] for k in ("lat", "lon", "alt_ft", "heading", "ground_speed_kt", "reported")}
+
+
+def _epoch(stamp) -> float | None:
+    """VATSIM's "2026-12-07T21:59:18.1234567Z" as Unix time (seconds are enough)."""
+    try:
+        return datetime.strptime(str(stamp)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
 def _pilot(p: dict) -> dict | None:
     try:
         lat, lon = float(p["latitude"]), float(p["longitude"])
@@ -71,6 +109,8 @@ def _pilot(p: dict) -> dict | None:
         "departure": fp.get("departure") or "",
         "arrival": fp.get("arrival") or "",
         "rules": {"I": "IFR", "V": "VFR"}.get(fp.get("flight_rules") or "", ""),
+        # When this position was reported: the map moves each pilot on from here between feeds.
+        "reported": _epoch(p.get("last_updated")),
     }
 
 
@@ -100,8 +140,12 @@ def _lon(x: float) -> float:
 
 
 class Vatsim:
-    def __init__(self, get_json=_get_json, clock=time.time):
+    def __init__(self, get_json=_get_json, clock=time.time, get_feed=None):
         self._get = get_json
+        if get_feed is None:  # tests pass a plain get_json: fetch the feed with it, unconditionally
+            get_feed = _get_feed if get_json is _get_json else (lambda url, since: (get_json(url), None))
+        self._get_feed = get_feed
+        self._last_modified: str | None = None
         self._clock = clock
         self._lock = threading.Lock()  # one fetch at a time; other requests wait for its result
         self._pilots: list[dict] = []
@@ -126,36 +170,46 @@ class Vatsim:
         return self._data_url
 
     def _refresh(self) -> None:
-        """Fetch the feed if it's older than REFRESH_S. Keeps serving old data if VATSIM is down."""
+        """Check for a new feed if we last did CHECK_S ago. Keeps serving old data if VATSIM is down."""
         with self._lock:
-            if self._clock() - self._fetched_at < REFRESH_S:
+            if self._clock() - self._fetched_at < CHECK_S:
                 if self._error and not self._pilots:
                     raise VatsimError(self._error)
                 return
             try:
-                data = self._get(self._feed_url())
+                data, last_modified = self._get_feed(self._feed_url(), self._last_modified if self._pilots else None)
+                if data is None:  # not modified
+                    self._fetched_at = self._clock()
+                    return
                 pilots = [p for p in map(_pilot, data.get("pilots") or []) if p]
                 atc = [c for c in (_controller(c) for c in data.get("controllers") or []) if c]
                 atc += [c for c in (_controller(c, atis=True) for c in data.get("atis") or []) if c]
                 updated = (data.get("general") or {}).get("update_timestamp")
             except (VatsimError, AttributeError) as exc:
                 if not self._pilots:
-                    self._fetched_at = self._clock() - REFRESH_S + 5  # retry in 5 s, not on every request
+                    self._fetched_at = self._clock() - CHECK_S + 5  # retry in 5 s, not on every request
                     self._error = str(exc)
                     raise VatsimError(self._error) from exc
                 log.info("Keeping the previous VATSIM data: %s", exc)
                 self._fetched_at = self._clock()
                 return
+            # Each pilot's previous position, so the map can move them along the path between the
+            # two from the moment it opens (VATSIM itself only gives the latest).
+            old = {p["id"]: p for p in self._pilots}
+            for p in pilots:
+                o = old.get(p["id"])
+                p["prev"] = (_sample(o) if o["reported"] != p["reported"] else o["prev"]) if o else None
             self._pilots, self._atc, self._updated = pilots, atc, updated
-            self._fetched_at, self._error = self._clock(), None
-            self.trails.update((p["id"], p["lat"], p["lon"]) for p in pilots)
+            self._fetched_at, self._error, self._last_modified = self._clock(), None, last_modified
+            now = self._clock()
+            self.trails.update((p["id"], p["lat"], p["lon"], p["reported"] or now) for p in pilots)
 
     def record_in_background(self, enabled: Callable[[], bool]) -> None:
         """Keep fetching the feed while enabled() says so, so every pilot's trail is recorded from
         when FSTrack starts, not from when someone switches the VATSIM layer on.
 
         VATSIM keeps no position history, so this is the only way to draw a pilot's line back to
-        their departure. While a map shows VATSIM it fetches every 15 s anyway; otherwise this
+        their departure. While a map shows VATSIM it checks every CHECK_S anyway; otherwise this
         fetches every BACKGROUND_REFRESH_S: the gzipped feed is ~0.3 MB, so ~20 MB an hour.
         """
         def run() -> None:
@@ -184,9 +238,15 @@ class Vatsim:
         self._refresh()
         return self._updated, self._atc
 
-    def pilots_in(self, south: float, west: float, north: float, east: float) -> dict:
-        """Pilots inside a map view. West may be greater than east across the date line."""
+    def pilots_in(self, south: float, west: float, north: float, east: float, since: str | None = None) -> dict:
+        """Pilots inside a map view. West may be greater than east across the date line.
+
+        A map that already has the feed `since` (its "updated") for this view gets a short
+        "unchanged" answer instead of the same pilots again.
+        """
         self._refresh()
+        if since and since == self._updated:
+            return {"updated": self._updated, "now": self._clock(), "unchanged": True}
         whole_world = east - west >= 360
         w, e = _lon(west), _lon(east)
 
@@ -198,4 +258,5 @@ class Vatsim:
             return w <= p["lon"] <= e if w <= e else (p["lon"] >= w or p["lon"] <= e)
 
         found = [p for p in self._pilots if inside(p)]
-        return {"updated": self._updated, "total": len(found), "pilots": found[:MAX_PILOTS]}
+        # "now" lets the map work out how old each position is without trusting the device's clock.
+        return {"updated": self._updated, "now": self._clock(), "total": len(found), "pilots": found[:MAX_PILOTS]}

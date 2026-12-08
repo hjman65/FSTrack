@@ -10,12 +10,13 @@ from fstrack.logbook import Logbook
 from fstrack.server import create_app
 from fstrack.service import TrackerService
 from fstrack.tracker import FlightTracker
-from fstrack.vatsim import REFRESH_S, Vatsim, VatsimError
+from fstrack.vatsim import CHECK_S, Vatsim, VatsimError
 
 
 def pilot(callsign, lat, lon, gs=250, **fp):
     return {"cid": 1234567, "name": "Real Name KSEA", "callsign": callsign, "latitude": lat, "longitude": lon,
             "altitude": 35000, "groundspeed": gs, "heading": 370, "transponder": "4521",
+            "last_updated": "2026-12-07T21:59:10.1234567Z",
             "flight_plan": {"aircraft_short": "B738", "departure": "KSEA", "arrival": "KPDX", "flight_rules": "I", **fp}}
 
 
@@ -57,7 +58,8 @@ def test_pilots_in_view_without_vatsim_ids(clock):
     asa, cessna = res["pilots"]
     assert asa == {"id": "vatsim-ASA1", "callsign": "ASA1", "name": "Real Name KSEA", "lat": 47.4, "lon": -122.3, "alt_ft": 35000,
                    "heading": 10, "ground_speed_kt": 250, "on_ground": False, "squawk": "4521", "type": "B738",
-                   "departure": "KSEA", "arrival": "KPDX", "rules": "IFR"}
+                   "departure": "KSEA", "arrival": "KPDX", "rules": "IFR", "reported": 1796680750.0, "prev": None}
+    assert res["now"] == clock[0]
     assert cessna["on_ground"] and cessna["rules"] == "VFR"
     assert "1234567" not in json.dumps(res)  # names as on VATSIM, but never the VATSIM ID
 
@@ -69,13 +71,13 @@ def test_views_across_the_date_line_and_the_whole_world(clock):
     assert v.pilots_in(-90, -540, 90, 540)["total"] == 5
 
 
-def test_feed_is_fetched_at_most_every_15_seconds_and_kept_when_vatsim_is_down(clock):
+def test_feed_is_checked_at_most_every_few_seconds_and_kept_when_vatsim_is_down(clock):
     feed = Feed()
     v = Vatsim(feed, clock=lambda: clock[0])
     v.pilots_in(-90, -180, 90, 180)
     v.pilots_in(0, 0, 10, 10)
     assert len([c for c in feed.calls if "vatsim-data" in c]) == 1
-    clock[0] += REFRESH_S
+    clock[0] += CHECK_S
     feed.down = True
     assert v.pilots_in(47, -123, 48, -122)["total"] == 2  # previous data, not an error
 
@@ -117,3 +119,46 @@ def test_api(clock):
     feed.down = True
     down = TestClient(create_app(TrackerService([], FlightTracker(logbook)), logbook, vatsim=Vatsim(feed)))
     assert down.get("/api/vatsim", params={"south": 0, "west": 0, "north": 1, "east": 1}).status_code == 503
+
+
+def test_unchanged_feed_costs_nothing_and_pilots_keep_their_previous_position(clock):
+    import copy
+
+    sent = []  # what each request asked for: the If-Modified-Since it sent
+    feeds = [copy.deepcopy(FEED)]
+
+    def get_feed(url, since):
+        sent.append(since)
+        return (None, since) if since == "T1" and len(feeds) == 1 else (copy.deepcopy(feeds[-1]), "T1")
+
+    v = Vatsim(Feed(), clock=lambda: clock[0], get_feed=get_feed)
+    first = v.pilots_in(47, -123, 48, -122)
+    assert first["pilots"][0]["prev"] is None
+    clock[0] += CHECK_S
+    assert v.pilots_in(47, -123, 48, -122, since=first["updated"]) == {
+        "updated": first["updated"], "now": clock[0], "unchanged": True}
+    assert sent == [None, "T1"]  # the second time only asked whether it had changed
+
+    moved = copy.deepcopy(FEED)
+    moved["general"]["update_timestamp"] = "2026-12-07T21:59:33Z"
+    moved["pilots"][0].update(latitude=47.45, last_updated="2026-12-07T21:59:25Z")
+    feeds.append(moved)
+    clock[0] += CHECK_S
+    asa = v.pilots_in(47, -123, 48, -122, since=first["updated"])["pilots"][0]
+    assert asa["lat"] == 47.45 and asa["prev"]["lat"] == 47.4 and asa["prev"]["reported"] == 1796680750.0
+    assert v.trails.get("vatsim-ASA1")[-1][2] == 1796680765.0  # trail points carry when they were reported
+
+
+def test_get_feed_sends_if_modified_since_and_understands_304(monkeypatch):
+    import urllib.error
+
+    seen = {}
+
+    def urlopen(req, timeout):
+        seen.update(req.headers)
+        raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {}, None)
+
+    monkeypatch.setattr(vatsim_mod.urllib.request, "urlopen", urlopen)
+    assert vatsim_mod._get_feed("https://example.invalid", "Tue, 08 Dec 2026 22:01:08 GMT") == (
+        None, "Tue, 08 Dec 2026 22:01:08 GMT")
+    assert seen["If-modified-since"] == "Tue, 08 Dec 2026 22:01:08 GMT"

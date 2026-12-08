@@ -62,9 +62,15 @@ FSTrack reads this traffic from your own sim, not from the internet.
 The **VATSIM pilots** overlay (green) is off by default. It shows everyone connected to
 [VATSIM](https://vatsim.net) in the area you're viewing, from VATSIM's public data feed. It works
 without a sim running. Click a pilot for their name, aircraft type, departure and arrival, flight rules,
-speed and squawk. FSTrack fetches the feed at most every 15 seconds, which is how often VATSIM
-updates it, while this overlay is on. Pilots are shown with the name they use on VATSIM.
-VATSIM IDs are not shown.
+speed and squawk. Pilots are shown with the name they use on VATSIM. VATSIM IDs are not shown.
+
+VATSIM publishes each pilot's position only every 15 seconds. To keep pilots moving smoothly,
+FSTrack plays them back along the path between their real reported positions. They never move
+on a guess, so they always stay on the path they actually flew. The catch is that pilots are
+drawn about 40 seconds behind real time: one 15-second update interval, plus the 15 to 20
+seconds VATSIM's servers take to make each update available. While this overlay is on, FSTrack
+checks for a new update every 3 seconds, which costs almost nothing when there isn't one, so it
+adds very little delay of its own.
 
 **Flight paths**
 

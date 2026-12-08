@@ -26,7 +26,7 @@ def both(tmp_path, airports):  # noqa: F811
     settings = Settings(tmp_path / "settings.json")
     plans = PlanManager(tmp_path, settings)
     weather = Weather(fake_get([]))
-    vatsim = Vatsim(Feed())
+    vatsim = Vatsim(Feed(), clock=lambda: 1000.0)  # fixed: answers carry the server time
     diagrams = DiagramStore(tmp_path / "d", airports, fetch=lambda q: OSM, tiles=FakeTiles(), background=False)
     logbook = Logbook(":memory:")
     pc = TestClient(create_app(TrackerService([], FlightTracker(logbook), plans), logbook, plans=plans,

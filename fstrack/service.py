@@ -83,7 +83,8 @@ class TrackerService:
         except Exception:  # noqa: BLE001 - traffic is optional; never drop the sim connection for it
             log.exception("Reading traffic from %s failed", src.label)
             found = []
-        self.trails.update((a.id, a.lat, a.lon) for a in found)
+        now = time.time()
+        self.trails.update((a.id, a.lat, a.lon, now) for a in found)
         with self.lock:
             me = self.latest
         if me is not None:

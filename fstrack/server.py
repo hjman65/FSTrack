@@ -231,9 +231,9 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
 
     # -------------------------------------------------------------- VATSIM
     @app.get("/api/vatsim")
-    async def vatsim_pilots(south: float, west: float, north: float, east: float) -> dict:
+    async def vatsim_pilots(south: float, west: float, north: float, east: float, since: str | None = None) -> dict:
         try:
-            return await asyncio.to_thread(vatsim.pilots_in, south, west, north, east)
+            return await asyncio.to_thread(vatsim.pilots_in, south, west, north, east, since)
         except VatsimError as exc:
             raise HTTPException(503, str(exc)) from exc
 
