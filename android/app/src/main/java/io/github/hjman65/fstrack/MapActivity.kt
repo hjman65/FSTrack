@@ -2,6 +2,7 @@ package io.github.hjman65.fstrack
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
@@ -18,6 +19,8 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.JsResult
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -65,6 +68,7 @@ class MapActivity : Activity() {
             settings.userAgentString = settings.userAgentString + " FSTrackAndroid/" + appVersion()
             addJavascriptInterface(Bridge(), "FSTrackAndroid")
             webViewClient = Client()
+            webChromeClient = Dialogs()
         }
         val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#0F172A")) }
         root.addView(web, FrameLayout.LayoutParams(-1, -1))
@@ -271,6 +275,26 @@ class MapActivity : Activity() {
         @JavascriptInterface
         fun useWithoutPc() {
             runOnUiThread { this@MapActivity.useWithoutPc() }
+        }
+    }
+
+    /** The page's alert() and confirm(), as FSTrack dialogs (a WebView shows none by default). */
+    inner class Dialogs : WebChromeClient() {
+        override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
+            AlertDialog.Builder(this@MapActivity).setTitle("FSTrack").setMessage(message)
+                .setPositiveButton("OK") { _, _ -> result.confirm() }
+                .setOnCancelListener { result.cancel() }
+                .show()
+            return true
+        }
+
+        override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean {
+            AlertDialog.Builder(this@MapActivity).setTitle("FSTrack").setMessage(message)
+                .setPositiveButton("OK") { _, _ -> result.confirm() }
+                .setNegativeButton("Cancel") { _, _ -> result.cancel() }
+                .setOnCancelListener { result.cancel() }
+                .show()
+            return true
         }
     }
 

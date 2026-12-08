@@ -20,6 +20,22 @@ if (STANDALONE) {
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const fmtInt = (n) => (n == null ? "—" : Math.round(n).toLocaleString());
 const pad = (n) => String(n).padStart(2, "0");
+// Asks in the page itself: the Android app's WebView doesn't show the browser's confirm() boxes.
+function askConfirm(text, okLabel = "OK") {
+  return new Promise((resolve) => {
+    $("confirm-text").textContent = text;
+    $("confirm-ok").textContent = okLabel;
+    $("confirm-modal").classList.remove("hidden");
+    const done = (answer) => {
+      $("confirm-modal").classList.add("hidden");
+      $("confirm-ok").onclick = $("confirm-cancel").onclick = $("confirm-modal").onclick = null;
+      resolve(answer);
+    };
+    $("confirm-ok").onclick = () => done(true);
+    $("confirm-cancel").onclick = () => done(false);
+    $("confirm-modal").onclick = (e) => { if (e.target === $("confirm-modal")) done(false); };
+  });
+}
 function fmtDur(sec) {
   if (sec == null || sec < 0) return "—";
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
@@ -99,9 +115,12 @@ map.on("overlayadd overlayremove", (e) => {
   localStorage.setItem(OVERLAYS_KEY, JSON.stringify(overlayState));
 });
 
-const PLANE_SVG = `<svg class="plane" viewBox="0 0 24 24" width="34" height="34"><path fill="#38bdf8" stroke="#0b1220" stroke-width=".8"
-  d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>`;
-const planeIcon = L.divIcon({ className: "", html: PLANE_SVG, iconSize: [34, 34], iconAnchor: [17, 17] });
+// Your aircraft: white with a blue halo and a size up, so it stands out from traffic (amber for
+// the sim's, green for VATSIM) and from the blue route and trail. Its own pane keeps it on top.
+map.createPane("ownship").style.zIndex = 640;
+const PLANE_SVG = `<svg class="plane" viewBox="0 0 24 24" width="40" height="40"><path fill="#ffffff" stroke="#0369a1" stroke-width="1"
+  stroke-linejoin="round" d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>`;
+const planeIcon = L.divIcon({ className: "", html: PLANE_SVG, iconSize: [40, 40], iconAnchor: [20, 20] });
 let planeMarker = null;
 const trail = L.polyline([], { color: "#38bdf8", weight: 3, opacity: 0.8 }).addTo(map);
 let trailFlightId = null;
@@ -194,7 +213,7 @@ function render(s) {
 
 function updatePlane(t, f) {
   const ll = [t.lat, t.lon];
-  if (!planeMarker) planeMarker = L.marker(ll, { icon: planeIcon, interactive: false, zIndexOffset: 1000 }).addTo(map);
+  if (!planeMarker) planeMarker = L.marker(ll, { icon: planeIcon, interactive: false, pane: "ownship" }).addTo(map);
   else planeMarker.setLatLng(ll);
   const svg = planeMarker.getElement()?.querySelector("svg");
   if (svg) svg.style.transform = `rotate(${t.heading}deg)`;
@@ -314,9 +333,9 @@ async function showFlight(id) {
   if (f.plan) $("flight-ofp").onclick = () => openOfp(`api/plans/${encodeURIComponent(f.plan.ofp_id)}/ofp`);
   $("close-detail").onclick = () => { d.classList.add("hidden"); logLayer.clearLayers(); selected = null; loadLogbook(); };
   $("del-flight").onclick = async () => {
-    if (!confirm("Delete this flight from the logbook?")) return;
+    if (!await askConfirm("Delete this flight from the logbook?", "Delete")) return;
     const r = await fetch(`api/flights/${f.id}`, { method: "DELETE" });
-    if (!r.ok) { alert((await r.json()).detail || "Delete failed"); return; }
+    if (!r.ok) { showToast((await r.json().catch(() => ({}))).detail || "Delete failed"); return; }
     d.classList.add("hidden"); logLayer.clearLayers(); selected = null; loadLogbook();
   };
 }
@@ -377,8 +396,8 @@ function renderUpdate(u) {
 $("update-now").addEventListener("click", async () => {
   const phase = lastSnapshot?.flight?.phase;
   if (phase && phase !== "idle" &&
-      !confirm("A flight is in progress. Updating restarts FSTrack, which ends the current flight " +
-               "(it is kept in the logbook as incomplete). Update anyway?")) return;
+      !await askConfirm("A flight is in progress. Updating restarts FSTrack, which ends the current flight " +
+                        "(it is kept in the logbook as incomplete). Update anyway?", "Update")) return;
   const r = await fetch("api/update/install", { method: "POST" });
   if (!r.ok) showToast((await r.json()).detail || "Update failed to start");
 });
@@ -547,7 +566,7 @@ $("sb-import").addEventListener("click", async () => {
 });
 
 $("plan-clear").addEventListener("click", async () => {
-  if (!confirm("Remove the loaded flight plan?")) return;
+  if (!await askConfirm("Remove the loaded flight plan?", "Remove")) return;
   const r = await fetch("api/plan", { method: "DELETE" }).catch(() => null);
   if (!r?.ok) { showToast("Couldn't remove the flight plan"); return; }
   showToast("Flight plan removed");
@@ -1001,10 +1020,21 @@ async function refreshVatsim() {
     const r = await fetch(`api/vatsim?${q}`);
     if (!r.ok) throw new Error();
     const d = await r.json();
-    // On VATSIM you're in the feed too: don't draw yourself under your own aircraft.
+    // On VATSIM you're in the feed too: don't draw a green copy of yourself. The feed lags up to
+    // ~30 s, so allow for the distance flown since; take only the closest match (or your callsign).
     const me = lastSnapshot?.telemetry;
-    const pilots = me ? d.pilots.filter((p) => !(map.distance([p.lat, p.lon], [me.lat, me.lon]) < 1000
-      && Math.abs(p.alt_ft - me.alt_ft) < 500)) : d.pilots;
+    let pilots = d.pilots;
+    if (me) {
+      const reach = 1500 + (me.ground_speed_kt || 0) * 0.514 * 30;
+      const mine = (lastSnapshot?.plan?.callsign || "").toUpperCase();
+      let twin = null, twinDist = Infinity;
+      for (const p of pilots) {
+        const dist = map.distance([p.lat, p.lon], [me.lat, me.lon]);
+        if (mine && p.callsign?.toUpperCase() === mine && dist < 100e3) { twin = p; break; }
+        if (dist < reach && dist < twinDist && Math.abs(p.alt_ft - me.alt_ft) < 1500) { twin = p; twinDist = dist; }
+      }
+      pilots = pilots.filter((p) => p !== twin);
+    }
     vatsimTraffic.render(pilots);
     setMapStatus("vatsim", d.total > d.pilots.length ? `VATSIM: showing ${d.pilots.length} of ${d.total}, zoom in for all` : null);
   } catch {
