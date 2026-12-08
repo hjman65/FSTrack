@@ -1136,7 +1136,7 @@ async function drawSelectedRoute(a) {
 // the ground away from the departure airport gets no estimate: it was seen after landing, and a
 // line from the departure airport would only cut across the airport. The dashed line ahead goes
 // once the aircraft has landed at its arrival airport.
-const ROUTE_AIRPORT_NM = 3;  // a recorded path starting this close to the departure airport starts there
+const ROUTE_AIRPORT_NM = 3;  // a recorded path starting this close to the departure airport started there
 const ARRIVED_NM = 5;
 function showIf(layer, on) {
   if (!layer) return;
@@ -1168,15 +1168,16 @@ function updateSelectedRoute(a) {
   const fromDep = sel.dep && distNm(sel.dep, start) <= ROUTE_AIRPORT_NM;
   const estimate = sel.dep && !fromDep && !(sel.firstGround ?? a.on_ground)
     ? estimatedPath(sel.dep, start, sel.firstDir ?? a.heading) : [];
-  if (fromDep) behind = [[sel.dep.lat, sel.dep.lon], ...behind];
   // Unwrap the estimate and the real path together, from the aircraft back, then split them.
   const all = unwrapBack([...estimate.slice(0, -1), ...behind]);
   const est = all.slice(0, Math.max(estimate.length - 1, 0));
   behind = all.slice(est.length);
   sel.behindLine.setLatLngs(behind.length > 1 ? behind : []);
   sel.estLine.setLatLngs(est.length ? [...est, behind[0]] : []);
-  showIf(sel.depMarker, fromDep || est.length > 0);
-  sel.depMarker?.setLatLng(est.length ? est[0] : behind[0]);
+  // Its departure airport is marked once it has left (never with a line to the airport's centre:
+  // the recorded path already starts where the aircraft really was, at its gate or the runway).
+  showIf(sel.depMarker, est.length > 0 || (fromDep && distNm(sel.dep, a) > ROUTE_AIRPORT_NM));
+  sel.depMarker?.setLatLng(est.length ? est[0] : [sel.dep.lat, sel.dep.lon + 360 * Math.round((behind[0][1] - sel.dep.lon) / 360)]);
   const arrived = sel.arr && a.on_ground && distNm(sel.arr, a) <= ARRIVED_NM;
   showIf(sel.aheadLine, sel.arr && !arrived);
   showIf(sel.arrMarker, sel.arr && !arrived);
