@@ -161,8 +161,9 @@ Click **More info → Run anyway**.
 
 ## Android app
 
-Watch your flight on an Android phone or tablet. The app shows FSTrack's own map, served by
-FSTrack on your PC over your Wi‑Fi, so it always matches the PC version.
+Watch your flight on an Android phone or tablet (64-bit, Android 8 or later). Paired with FSTrack on
+your PC, the app shows the PC's map over your Wi‑Fi, with your live flight and logbook. You can also
+use it on its own.
 
 1. Download **FSTrack.apk** from the [Releases page](https://github.com/hjman65/FSTrack/releases) on
    your phone and open it. Android asks you to allow installing apps from your browser the first time.
@@ -173,6 +174,16 @@ FSTrack on your PC over your Wi‑Fi, so it always matches the PC version.
 
 From then on the app opens straight to the map, keeps the screen on, and finds the PC again if its
 address changes. To remove a phone, use **Remove** next to it in FSTrack's Settings.
+
+**Without a PC:** tap **Use without a PC** on the first screen (or in the app's Settings). You get the
+same map with weather, VATSIM, airport diagrams and your SimBrief plan, worked out on the phone. There's
+no live flight or logbook, since those come from the sim on your PC. The first time, the app
+downloads OurAirports' airport data (about 15 MB) for runways and diagrams.
+
+**Updates:** the app checks for a new version when you open it (at most every 6 hours), or when you tap
+**Check for app updates** in its Settings. It downloads FSTrack.apk from the Releases page and checks
+it against the SHA-256 fingerprint GitHub publishes for it. Android only installs it if it's signed
+with the same key as your copy. The first time, Android asks you to allow FSTrack to install apps.
 
 **Security:** FSTrack only listens on your network while **Allow phones** is on, on port 8788 (the
 main port + 1). Only paired phones get the map. Each pairing code works once, expires after

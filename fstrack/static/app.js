@@ -460,6 +460,11 @@ if (window.FSTrackAndroid?.isStandalone) {
   $("app-connect").addEventListener("click", () => window.FSTrackAndroid.connectToPc());
   $("app-alone").classList.toggle("hidden", STANDALONE);
   $("app-alone").addEventListener("click", () => window.FSTrackAndroid.useWithoutPc());
+  if (window.FSTrackAndroid.checkForUpdates) {  // apps from 0.10.2 on update themselves
+    $("app-update-row").classList.remove("hidden");
+    $("app-version").textContent = `v${window.FSTrackAndroid.appVersion()}`;
+    $("app-update").addEventListener("click", () => window.FSTrackAndroid.checkForUpdates());
+  }
 }
 let phoneTimer = null;
 async function loadPhone() {

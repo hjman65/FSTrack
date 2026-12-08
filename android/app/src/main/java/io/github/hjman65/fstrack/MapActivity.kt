@@ -49,6 +49,7 @@ class MapActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private var reconnecting = false
     private val retry = Runnable { reconnect() }
+    private val updates by lazy { AppUpdateUi(this) }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,6 +84,7 @@ class MapActivity : Activity() {
         }
         setContentView(root)
         load()
+        updates.autoCheck()
     }
 
     private fun appVersion(): String = try {
@@ -209,6 +211,7 @@ class MapActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::web.isInitialized) {
+            updates.onResume()
             web.onResume()
             // Back from the background: the PC may have gone, or moved. The page reconnects
             // its live feed itself; this catches the cases it can't fix.
@@ -224,6 +227,7 @@ class MapActivity : Activity() {
 
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
+        AppUpdates.listener = null
         if (::web.isInitialized) web.destroy()
         super.onDestroy()
     }
@@ -263,6 +267,14 @@ class MapActivity : Activity() {
 
         @JavascriptInterface
         fun isStandalone(): Boolean = pc == null
+
+        @JavascriptInterface
+        fun appVersion(): String = updates.version()
+
+        @JavascriptInterface
+        fun checkForUpdates() {
+            runOnUiThread { updates.check(manual = true) }
+        }
 
         @JavascriptInterface
         fun pcName(): String = pc?.name ?: ""

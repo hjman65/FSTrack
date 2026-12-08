@@ -95,4 +95,5 @@ chaquopy {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")  // the real org.json, for parsing tests off-device
 }

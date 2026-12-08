@@ -105,6 +105,7 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
   .settings { bottom: auto; max-height: calc(100% - 16px); }
   .settings input, .settings select { width: 100%; min-width: 0; }
   .settings label { grid-template-columns: minmax(0, 1fr); }
+  .panel.settings { width: auto; }  /* beats the desktop width set further down */
   .strip { left: 8px; right: 8px; bottom: 8px; transform: none; display: grid; grid-template-columns: repeat(6, 1fr);
     padding: 6px 2px; }
   .strip > div { min-width: 0; padding: 0 2px; }
