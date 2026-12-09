@@ -28,7 +28,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .muted { color: var(--muted); }
 .row { display: flex; align-items: center; gap: 8px; }
 .between { justify-content: space-between; }
-dd, .strip dd, .fc-time, .utc, .pva td, .progress-box span:last-child { font-variant-numeric: tabular-nums; }
+dd, .fc-inst dd, .fc-time, .utc, .pva td, .progress-box span:last-child { font-variant-numeric: tabular-nums; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, .22); border-radius: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -117,13 +117,18 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .fc-stats > div { text-align: center; border-right: 1px solid var(--line); padding: 0 4px; }
 .fc-stats > div:last-child { border-right: 0; }
 .fc-stats dd { font-size: 15px; font-weight: 600; margin-top: 2px; }
+/* Flight / Instruments tabs on the flight card */
+.fc-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; margin-top: 10px; padding: 3px; border-radius: 10px;
+  background: var(--raise); border: 1px solid var(--line); }
+.fc-tab { background: none; border: 0; border-radius: 7px; padding: 4px 0; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.fc-tab:hover { color: var(--text); }
+.fc-tab.active { background: var(--raise-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
+.fc-inst { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 2px; }
+.fc-inst > div { padding: 9px 4px 7px; border-radius: 10px; background: var(--raise); text-align: center; }
+.fc-inst dd { font-size: 21px; font-weight: 600; line-height: 1.2; }
+.fc-inst small { color: var(--muted); font-size: 10.5px; }
 #f-land small { display: block; font-size: 11.5px; font-family: var(--mono); }
 
-.strip { left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; gap: 0; padding: 10px 6px; }
-.strip > div { padding: 0 18px; text-align: center; border-right: 1px solid var(--line); min-width: 92px; }
-.strip > div:last-child { border-right: 0; }
-.strip dd { font-size: 23px; font-weight: 600; line-height: 1.25; }
-.strip small { color: var(--muted); font-size: 10.5px; }
 
 .panel { top: 14px; left: 14px; bottom: 14px; width: 440px; display: flex; flex-direction: column; }
 .panel h2 { margin: 0; font-size: 17px; font-weight: 700; }
@@ -181,7 +186,7 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .leaflet-tooltip-left::before { border-left-color: var(--panel-solid); }
 .leaflet-tooltip-right::before { border-right-color: var(--panel-solid); }
 
-/* Phones (and the Android app): tabs at the bottom, panels full width, one-row instruments. */
+/* Phones (and the Android app): tabs at the bottom, panels full width. */
 @media (max-width: 760px) {
   header { height: 48px; gap: 10px; padding: 0 12px; backdrop-filter: none; }  /* a filter would trap the fixed tab bar */
   .brand-mark { width: 26px; height: 26px; border-radius: 8px; }
@@ -199,16 +204,10 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
   .settings input, .settings select { width: 100%; min-width: 0; }
   .settings label { grid-template-columns: minmax(0, 1fr); }
   .panel.settings { width: auto; }  /* beats the desktop width set further down */
-  .strip { left: 8px; right: 8px; bottom: 8px; transform: none; display: grid; grid-template-columns: repeat(6, 1fr);
-    padding: 8px 2px; }
-  .strip > div { min-width: 0; padding: 0 2px; }
-  .strip dd { font-size: 16px; }
-  .strip dt, .strip small { font-size: 9.5px; }
   .detail { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 50%; }
   .banner { top: 8px; }
   body:not([data-view="live"]) .leaflet-top { display: none; }
   .leaflet-control-attribution { font-size: 9px; max-width: 70%; }
-  body[data-view="live"] .leaflet-bottom.leaflet-right { bottom: 80px; }  /* above the instruments */
   .pair-code { font-size: 26px; letter-spacing: 3px; }
   .panel > .row.between { flex-wrap: wrap; }
 }
@@ -348,10 +347,7 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 
 /* Android app without a PC: no sim, no live flight, no logbook (those are on the PC). */
 .standalone .pc-only { display: none !important; }  /* the phone on its own doesn't record */
-.standalone #conn, .standalone #flightcard, .standalone #instruments, .standalone .tab[data-view="logbook"] { display: none !important; }
-@media (max-width: 760px) {
-  .standalone body[data-view="live"] .leaflet-bottom.leaflet-right { bottom: 0; }
-}
+.standalone #conn, .standalone #flightcard, .standalone .tab[data-view="logbook"] { display: none !important; }
 
 /* In-page confirmation (works inside the Android app too) */
 .confirm-box { width: min(380px, calc(100% - 32px)); height: auto; padding: 16px; display: block; }

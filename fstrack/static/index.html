@@ -37,6 +37,12 @@
           <button id="follow" class="chip on" title="Keep the map centred on the aircraft">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="7.5"/></svg>Follow</button>
         </div>
+        <div class="fc-tabs" role="tablist">
+          <button class="fc-tab active" role="tab" data-pane="flight">Flight</button>
+          <button class="fc-tab" role="tab" data-pane="inst">Instruments</button>
+        </div>
+
+        <div id="fc-pane-flight" class="fc-pane">
         <div class="fc-id"><span id="callsign"></span><span id="aircraft"></span></div>
 
         <div class="fc-route">
@@ -66,21 +72,24 @@
           <div class="row between" id="p-tod-row"><span class="muted">Top of descent</span><span id="p-tod"></span></div>
           <div id="p-off" class="offroute hidden">Off route</div>
         </div>
+        </div>
+
+        <div id="fc-pane-inst" class="fc-pane hidden">
+          <dl class="fc-inst">
+            <div><dt>ALT</dt><dd id="i-alt">—</dd><small>ft</small></div>
+            <div><dt>AGL</dt><dd id="i-agl">—</dd><small>ft</small></div>
+            <div><dt>IAS</dt><dd id="i-ias">—</dd><small>kt</small></div>
+            <div><dt>GS</dt><dd id="i-gs">—</dd><small>kt</small></div>
+            <div><dt>V/S</dt><dd id="i-vs">—</dd><small>fpm</small></div>
+            <div><dt>HDG</dt><dd id="i-hdg">—</dd><small>°T</small></div>
+          </dl>
+        </div>
 
         <dl class="fc-stats">
           <div><dt>Elapsed</dt><dd id="f-elapsed">—</dd></div>
           <div><dt>Distance</dt><dd id="f-dist">—</dd></div>
           <div><dt>Landing</dt><dd id="f-land">—</dd></div>
         </dl>
-      </div>
-
-      <div id="instruments" class="card strip">
-        <div><dt>ALT</dt><dd id="i-alt">—</dd><small>ft</small></div>
-        <div><dt>AGL</dt><dd id="i-agl">—</dd><small>ft</small></div>
-        <div><dt>IAS</dt><dd id="i-ias">—</dd><small>kt</small></div>
-        <div><dt>GS</dt><dd id="i-gs">—</dd><small>kt</small></div>
-        <div><dt>V/S</dt><dd id="i-vs">—</dd><small>fpm</small></div>
-        <div><dt>HDG</dt><dd id="i-hdg">—</dd><small>°T</small></div>
       </div>
     </section>
 

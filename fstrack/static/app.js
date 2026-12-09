@@ -226,6 +226,17 @@ function setView(v) {
   if (v === "settings") { loadSettings(); loadPhone(); }
 }
 
+// The flight card's tabs (flight details, instruments): the one last picked stays picked.
+const FC_TAB_KEY = "fstrack.cardTab";
+function showCardTab(pane) {
+  document.querySelectorAll(".fc-tab").forEach((b) => b.classList.toggle("active", b.dataset.pane === pane));
+  $("fc-pane-flight").classList.toggle("hidden", pane !== "flight");
+  $("fc-pane-inst").classList.toggle("hidden", pane !== "inst");
+  localStorage.setItem(FC_TAB_KEY, pane);
+}
+document.querySelectorAll(".fc-tab").forEach((b) => b.addEventListener("click", () => showCardTab(b.dataset.pane)));
+showCardTab(localStorage.getItem(FC_TAB_KEY) === "inst" ? "inst" : "flight");
+
 $("follow").addEventListener("click", () => {
   follow = !follow;
   $("follow").classList.toggle("on", follow);
