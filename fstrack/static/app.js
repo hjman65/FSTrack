@@ -168,6 +168,17 @@ class AltLine {
     this.n = runs.length;
     this.last = pts.length ? pts[pts.length - 1] : null;
   }
+  // A last stretch from the line's end to where the aircraft is drawn now, moved every frame so
+  // the line stays attached to it (points are only added to the line itself every few metres).
+  head(ll) {
+    if (!ll || !this.last) { if (this._head) this.parent.removeLayer(this._head); return; }
+    const color = altColor(altKey(this.last[2], this.last[3]));
+    if (!this._head) this._head = L.polyline([], { ...this.style, color });
+    else if (this._headColor !== color) this._head.setStyle({ color });
+    this._headColor = color;
+    this._head.setLatLngs([[this.last[0], this.last[1]], ll]);
+    if (!this.parent.hasLayer(this._head)) this.parent.addLayer(this._head);
+  }
   // Add a point at the end: cheap, for a line that grows a point at a time.
   add(p) {
     fillAlt([p]);
@@ -188,11 +199,12 @@ const PLANE_SVG = `<svg class="plane" viewBox="0 0 24 24" width="40" height="40"
 const planeIcon = L.divIcon({ className: "", html: PLANE_SVG, iconSize: [40, 40], iconAnchor: [20, 20] });
 let planeMarker = null;
 const trail = new AltLine(map, { weight: 3, opacity: 0.85, interactive: false });
-let trailPts = [];  // [lat, lon, alt_ft, on ground]; longitudes kept continuous over the date line
+let trailPts = [];  // [lat, lon, alt_ft, on ground, t]; longitudes kept continuous over the date line
 let ownShift = 0;  // 360° multiple the plane and its line are drawn shifted by, to sit near the view
 let trailFix = null;  // the last position from the sim: { lat, lon, t, gs }
 let trailGap = false;  // the sim has been away (or in its menus) since then
 let trailFlightId = null;
+let trailLoads = 0;  // counts track requests, so only the newest one is used
 let follow = true;
 let firstFix = true;
 
@@ -254,17 +266,19 @@ function render(s) {
   $("i-gs").textContent = t ? fmtInt(t.ground_speed_kt) : "—";
   $("i-vs").textContent = t ? (t.vs_fpm > 0 ? "+" : "") + fmtInt(t.vs_fpm) : "—";
   $("i-hdg").textContent = t ? String(Math.round(t.heading) % 360).padStart(3, "0") : "—";
-  $("aircraft").textContent = t && t.aircraft ? `Aircraft: ${t.aircraft}` : "";
 
   $("phase").textContent = PHASE_LABEL[f.phase] || f.phase;
   $("phase").className = `phase ${f.phase}`;
   const p = s.plan;
   const planned = p && (!f.flight_id || f.plan_id === p.ofp_id);
-  if (planned) $("route").textContent = `${p.origin} → ${p.destination}`;
-  else $("route").textContent = f.flight_id ? `${f.dep_ident || "????"} → ····` : "—";
-  $("callsign").textContent = planned && p.callsign ? `${p.callsign}${p.aircraft_icao ? " · " + p.aircraft_icao : ""}` : "";
+  const code = (id, ident) => { $(id).textContent = ident || "····"; $(id).classList.toggle("unknown", !ident); };
+  code("r-dep", planned ? p.origin : f.flight_id ? f.dep_ident : null);
+  code("r-arr", planned ? p.destination : null);
+  $("callsign").textContent = planned && p.callsign ? p.callsign : "";
+  $("aircraft").textContent = (planned && p.aircraft_icao) || t?.aircraft || "";
   renderProgress(planned ? s.progress : null);
   renderSched(planned ? p : null, f, s.progress);
+  renderTrackBar(f, planned ? s.progress : null, planned);
   if ((p?.ofp_id || null) !== loadedPlanId) loadPlan(p?.ofp_id || null);
   const start = f.block_off || f.takeoff;
   $("f-elapsed").textContent = start && t ? fmtDur(t.timestamp - start) : "—";
@@ -276,7 +290,10 @@ function render(s) {
   // The sim went away or is in its menus (no position): whatever comes next may be a new flight.
   if (!s.connected || !t || (Math.abs(t.lat) < 0.01 && Math.abs(t.lon) < 0.01)) trailGap = true;
   else updatePlane(t, f);
-  if (!t && planeMarker) { map.removeLayer(planeMarker); planeMarker = null; }
+  if (!t && planeMarker) {
+    map.removeLayer(planeMarker); planeMarker = null;
+    cancelAnimationFrame(own.raf); own.raf = 0; own.shown = null; own.queue = [];
+  }
   renderTraffic(s.traffic);
 
   for (const e of s.events) {
@@ -295,54 +312,173 @@ function placeOwn(lat, lon) {
   const ll = [lat, lon + s];
   if (!planeMarker) planeMarker = L.marker(ll, { icon: planeIcon, interactive: false, pane: "ownship" }).addTo(map);
   else planeMarker.setLatLng(ll);
+  trail.head(ll);
   return ll;
 }
+
+// Your aircraft moves smoothly instead of jumping 4 times a second: it's played back a moment
+// behind (OWN_DELAY_S) along the positions the sim gave, at the times the sim gave them, so its
+// speed on screen is steady even though updates arrive unevenly. The heading turns the short way
+// round. Positions join the line once the aircraft has been drawn past them, and the line's last
+// stretch is moved with the aircraft every frame, so the line stays attached to it. In follow mode
+// the map moves with it frame by frame, so the aircraft stays still on screen.
+const OWN_DELAY_S = 0.35;
+const own = { queue: [], shown: null, offset: null, raf: 0 };  // queue: [{ t, lat, lon, hdg, pt }], oldest first
+let zooming = false;
+map.on("zoomstart", () => { zooming = true; });
+map.on("zoomend", () => { zooming = false; });
+const turnTo = (a, b) => ((b - a + 540) % 360) - 180;  // shortest turn from heading a to b, degrees
+function drawOwn(pos) {
+  own.shown = pos;
+  const ll = placeOwn(pos.lat, pos.lon);
+  const svg = planeMarker.getElement()?.querySelector("svg");
+  if (svg) svg.style.transform = `rotate(${pos.hdg}deg)`;
+  if (view === "live" && follow && !zooming && !firstFix) {
+    const off = map.latLngToContainerPoint(ll).subtract(map.getSize().divideBy(2));
+    if (Math.abs(off.x) >= 1 || Math.abs(off.y) >= 1) map.panBy(off, { animate: false });
+  }
+}
+function commitOwn(pt) {
+  const last = trailPts[trailPts.length - 1];
+  if (pt === last || (last && !keepPoint(last, pt))) return;
+  trailPts.push(pt);
+  trail.add(shiftPts([pt], ownShift)[0]);
+}
+function keepPoint(last, p) {
+  const d = L.latLng(last[0], last[1]).distanceTo([p[0], p[1]]);
+  const turned = last[5] != null && p[5] != null && Math.abs(turnTo(last[5], p[5])) >= 3;
+  return d > 30 || (turned && d > 4);
+}
+function ownFrame() {
+  own.raf = 0;
+  const q = own.queue;
+  if (!planeMarker || !q.length) return;
+  const at = Date.now() / 1000 + own.offset - OWN_DELAY_S;
+  while (q.length > 1 && q[1].t <= at) commitOwn(q.shift().pt);  // passed: on the line now
+  const a = q[0], b = q[1];
+  if (!b) {  // nothing newer yet: wait at the newest position
+    if (at >= a.t) commitOwn(a.pt);
+    drawOwn(a);
+    if (at < a.t) own.raf = requestAnimationFrame(ownFrame);
+    return;
+  }
+  const f = Math.max(0, Math.min(1, (at - a.t) / Math.max(b.t - a.t, 1e-3)));
+  drawOwn({ lat: a.lat + (b.lat - a.lat) * f, lon: a.lon + (b.lon - a.lon) * f, hdg: a.hdg + turnTo(a.hdg, b.hdg) * f });
+  own.raf = requestAnimationFrame(ownFrame);
+}
+function moveOwn(sample, snap) {
+  // The sim's clock against this device's: the smallest delay seen, slowly let go of in case a
+  // clock changes, so a late update doesn't hold the aircraft back.
+  const o = sample.t - Date.now() / 1000;
+  own.offset = own.offset == null || snap ? o : Math.max(o, own.offset - 0.002);
+  if (snap || !own.queue.length || sample.t <= own.queue[own.queue.length - 1].t) {
+    own.queue = [sample];
+    commitOwn(sample.pt);
+    cancelAnimationFrame(own.raf); own.raf = 0;
+    drawOwn(sample);
+    return;
+  }
+  own.queue.push(sample);
+  if (own.queue.length > 40) commitOwn(own.queue.shift().pt);  // far behind (a hidden tab): catch up
+  if (!own.raf) own.raf = requestAnimationFrame(ownFrame);
+}
+// Keep the view on the world's main copy (-180 to 180). Dragging wraps by itself, but zooming in
+// on a copy to the side, or a fast flick, can leave it on another copy, where traffic, ATC,
+// weather, runways and diagrams (all at their real longitudes) would be missing. The copies look
+// the same, so moving back by whole worlds doesn't show.
 map.on("moveend", () => {
-  if (planeMarker) { const m = planeMarker.getLatLng(); placeOwn(m.lat, m.lng - ownShift); }
+  const lng = map.getCenter().lng;
+  if (Math.abs(lng) > 180) {
+    const worlds = Math.round(lng / 360);
+    const px = map.project([0, 360 * worlds]).x - map.project([0, 0]).x;
+    map.panBy([-px, 0], { animate: false });  // fires moveend again, from the main copy
+    return;
+  }
+  if (planeMarker && own.shown) placeOwn(own.shown.lat, own.shown.lon);
 });
 
 function updatePlane(t, f) {
   // Keep the line's longitudes continuous: past 180° east carries on at 181°, not -179°.
   const prevPt = trailPts[trailPts.length - 1];
-  const lon = prevPt ? t.lon + shiftNear(t.lon, prevPt[1]) : t.lon;
-  const ll = placeOwn(t.lat, lon);
-  const svg = planeMarker.getElement()?.querySelector("svg");
-  if (svg) svg.style.transform = `rotate(${t.heading}deg)`;
+  const newest = own.queue[own.queue.length - 1];
+  const ref = newest ? newest.lon : prevPt ? prevPt[1] : t.lon;
+  const lon = t.lon + shiftNear(t.lon, ref);
 
-  // Your aircraft always has its line behind it, and a new flight starts it afresh: when the
-  // logbook starts a flight (from its logged track, from block off), and before that as soon as
-  // a new flight is loaded: back from the sim's menus with no flight going, or moved further
-  // than it could have flown (a new flight somewhere else, or a slew).
+  // Your aircraft always has its line behind it, from the gate, for the whole flight. While the
+  // logbook has a flight going, the line is that flight's logged track plus what's arrived since,
+  // and nothing on this page cuts it: a sim that froze, stuttered or dropped out for a moment
+  // (the flight carries on when it's back) only fills the line in again from the log. A new flight
+  // starts it afresh. With no flight going (before block off, after block on) the line is only kept
+  // here, and starts again if the aircraft is moved further than it could have flown (a new flight
+  // somewhere else, or a slew), or comes back from the sim's menus somewhere else.
   const fix = { lat: t.lat, lon: t.lon, t: t.timestamp, gs: t.ground_speed_kt || 0 };
-  const pt = [t.lat, lon, t.alt_ft, !!t.on_ground];
+  const pt = [t.lat, lon, t.alt_ft, !!t.on_ground, t.timestamp, t.heading];
+  let resync = false, snap = !trailFix || trailGap;
   if (trailFix) {
-    const jumped = L.latLng(trailFix.lat, trailFix.lon).distanceTo(ll);
+    const jumped = L.latLng(trailFix.lat, trailFix.lon).distanceTo([t.lat, t.lon]);
     const dt = Math.max(1, fix.t - trailFix.t);
     const couldFly = (Math.max(trailFix.gs, fix.gs, 100) * dt / 3600 * 3 + 1) * 1852;
-    const newFlight = trailGap ? !f.flight_id || jumped > 1000 : jumped > couldFly;
-    if (newFlight) { trailPts = [pt]; trail.set(shiftPts(trailPts, ownShift)); }
+    if (jumped > couldFly) snap = true;  // moved by the sim (slew, new flight): no gliding across
+    if (f.flight_id && f.flight_id === trailFlightId) resync = trailGap || jumped > couldFly;
+    else if (!f.flight_id && (trailGap ? jumped > 1000 : jumped > couldFly)) {
+      trailPts = [pt];
+      trail.set(shiftPts(trailPts, ownShift));
+    }
   }
   trailFix = fix;
   trailGap = false;
   if (f.flight_id !== trailFlightId) {
     trailFlightId = f.flight_id;
     if (f.flight_id) {
-      trailPts = [];
-      trail.set([]);
-      fetch(`api/flights/${f.flight_id}`).then((r) => r.ok && r.json()).then((d) => {
-        if (!d || trailFlightId !== d.id) return;
-        // track rows: [t, lat, lon, alt_ft, gs_kt, vs_fpm, hdg, on_ground]
-        trailPts = unwrapBack(d.track.map((p) => [p[1], p[2], p[3], !!p[7]]).concat(trailPts));
-        trail.set(shiftPts(trailPts, ownShift));
-      });
+      // A new flight: keep only what's happened since it started until its log arrives.
+      const since = Math.min(f.block_off || Infinity, f.takeoff || Infinity, t.timestamp) - 1;
+      trailPts = trailPts.filter((p) => p[4] >= since);
+      trail.set(shiftPts(trailPts, ownShift));
+      resync = true;
     }
   }
-  const lastPt = trailPts[trailPts.length - 1];
-  if (!lastPt || L.latLng(lastPt[0], lastPt[1]).distanceTo([t.lat, lon]) > 30) { trailPts.push(pt); trail.add(shiftPts([pt], ownShift)[0]); }
-  if (view === "live" && (follow || firstFix)) {
-    if (firstFix) map.setView(ll, 11); else map.panTo(ll, { animate: true, duration: 0.25 });
+  if (resync) loadTrail(f.flight_id);
+  // Joins the line once the aircraft has been drawn there (every 30 m, more often in turns).
+  moveOwn({ t: t.timestamp, lat: t.lat, lon, hdg: t.heading || 0, pt }, snap);
+  if (view === "live" && firstFix) {
+    map.setView(placeOwn(t.lat, lon), 11);
     firstFix = false;
   }
+}
+
+// The logged track of the flight going (the server keeps it, whatever happens to this page), with
+// the positions this page has had since the last one logged after it.
+function loadTrail(id) {
+  const n = ++trailLoads;
+  fetch(`api/flights/${id}`).then((r) => (r.ok ? r.json() : null)).then((d) => {
+    if (!d || n !== trailLoads || trailFlightId !== d.id || !d.track.length) return;
+    // track rows: [t, lat, lon, alt_ft, gs_kt, vs_fpm, hdg, on_ground]
+    const lastT = d.track[d.track.length - 1][0];
+    const logged = ownCurve(d.track);
+    trailPts = unwrapBack(logged.concat(trailPts.filter((p) => p[4] > lastT)));
+    trail.set(shiftPts(trailPts, ownShift));
+  }).catch(() => { if (n === trailLoads) setTimeout(() => trailFlightId === id && loadTrail(id), 5000); });
+}
+
+// Your logged track ([t, lat, lon, alt_ft, gs_kt, vs_fpm, hdg, on_ground] rows, a few seconds or a
+// few degrees of turn apart) as a smooth line: between two points it follows the curve that leaves
+// the first and reaches the second along each one's heading (as VATSIM pilots' trails do), with
+// points every ~40 m and every degree of turn in turns. Straight stretches need no extra points. [lat, lon, ft, on ground]
+function ownCurve(track) {
+  const pts = track.map((r) => ({ t: r[0], lat: r[1], lon: r[2], alt_ft: r[3], ground_speed_kt: r[4], heading: r[6], ground: !!r[7] }));
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    const A = pts[i], B = pts[i + 1];
+    out.push([A.lat, A.lon, A.alt_ft, A.ground]);
+    if (!B || Math.abs(turnTo(A.heading, B.heading)) < 2 || B.t - A.t > 120) continue;
+    const arc = Math.max(distNm(A, B), ((A.ground_speed_kt + B.ground_speed_kt) / 2) * (B.t - A.t) / 3600);
+    const n = Math.min(24, Math.max(Math.ceil(arc / 0.02), Math.ceil(Math.abs(turnTo(A.heading, B.heading)))));  // ~40 m and 1° apart
+    for (let j = 1; j < n; j++) {
+      const p = pathBetween(A, B, j / n);
+      out.push([p.lat, p.lon, p.alt_ft, p.ground]);
+    }
+  }
+  return out;
 }
 
 let toastTimer = null;
@@ -791,14 +927,22 @@ async function airportCard(elId, label, ap) {
   </div>`;
 }
 
+// Minutes as "25 min" or "2h 05m".
+function fmtMins(min) {
+  min = Math.max(0, Math.round(min));
+  return min >= 60 ? `${Math.floor(min / 60)}h ${pad(min % 60)}m` : `${min} min`;
+}
+// "in 25 min" until a time, or "" once it has passed.
+const untilText = (ts) => (ts && ts - Date.now() / 1000 >= 30 ? `in ${fmtMins((ts - Date.now() / 1000) / 60)}` : "");
+
 // Scheduled vs expected times for a SimBrief plan. Departure is off-block (out): the expected time
 // is the scheduled one until it passes without the aircraft moving, then it slips with the clock;
 // once off block it's the actual time. Arrival is on-block (in), worked out from how far the flight
 // has got, at the plan's pace for the rest of it, plus the planned taxi in.
 function renderSched(p, f, pr) {
-  const box = $("sched");
   const show = !!(p && (p.sched_out || p.sched_in));
-  box.classList.toggle("hidden", !show);
+  $("sched-dep").classList.toggle("hidden", !show);
+  $("sched-arr").classList.toggle("hidden", !show);
   if (!show) return;
   const now = Date.now() / 1000;
   const air = p.est_air_s, block = p.est_block_s;
@@ -815,33 +959,58 @@ function renderSched(p, f, pr) {
     inn = frac != null ? now + air * frac + taxiIn : f.takeoff + air + taxiIn;
   } else if (out != null && block != null) inn = out + block;
 
-  const show1 = (lab, labDone, done, sched, exp, ids) => {
-    $(ids[0]).textContent = done ? labDone : lab;
-    if (ids[0] === "s-dep-l") $("s-etd-l").textContent = done ? "Actual" : "Exp";
-    $(ids[1]).textContent = fmtTime(sched);
-    $(ids[2]).textContent = exp != null ? fmtTime(exp) : "—";
-    const d = $(ids[3]);
-    if (sched && exp != null) {
-      const min = Math.round((exp - sched) / 60);
-      const by = Math.abs(min) >= 60 ? `${Math.floor(Math.abs(min) / 60)}h ${pad(Math.abs(min) % 60)}m` : `${Math.abs(min)} min`;
-      d.textContent = min === 0 ? "On time" : min < 0 ? `Early ${by}` : `Delayed ${by}`;
-      d.className = min === 0 ? "ontime" : min < 0 ? "early" : min >= 15 ? "late very" : "late";
-    } else { d.textContent = ""; d.className = ""; }
+  // The expected (or actual) time, big, coloured by how early or late; the scheduled one struck
+  // through beside it when they differ; and a line saying how long until, and by how much.
+  const fill = (timeId, schedId, noteId, sched, exp, verb, done) => {
+    const min = sched && exp != null ? Math.round((exp - sched) / 60) : null;
+    const cls = !min ? "ontime" : min < 0 ? "early" : min >= 15 ? "late very" : "late";
+    $(timeId).textContent = exp != null ? fmtTime(exp) : "—";
+    $(timeId).className = `fc-time ${exp != null ? cls : ""}`;
+    $(schedId).textContent = min ? fmtTime(sched) : "";
+    const by = min == null ? "" : min === 0 ? "on time" : `${fmtMins(Math.abs(min))} ${min < 0 ? "early" : "late"}`;
+    let lead;
+    if (done) lead = verb.done;
+    else if (exp == null) lead = "";
+    else lead = untilText(exp) ? `${verb.soon} ${untilText(exp)}` : verb.now;
+    $(noteId).innerHTML = (lead ? `<div>${esc(lead)}</div>` : "") + (by ? `<div class="${cls}">${esc(by)}</div>` : "");
   };
-  show1("Departure", "Departed", outActual, p.sched_out, out, ["s-dep-l", "s-std", "s-etd", "s-dep-d"]);
-  show1("Arrival", "Arrived", false, p.sched_in, inn, ["s-arr-l", "s-sta", "s-eta", "s-arr-d"]);
+  fill("s-etd", "s-std", "s-dep-d", p.sched_out, out, { soon: "Departs", now: "Departing", done: "Departed" }, outActual);
+  fill("s-eta", "s-sta", "s-arr-d", p.sched_in, inn, { soon: "Arrives", now: "Arriving" }, false);
 }
 
 function renderProgress(pr) {
   $("progress").classList.toggle("hidden", !pr);
   if (!pr) return;
-  $("p-next").textContent = `${pr.next.ident} · ${pr.next.dist_nm} nm${pr.next.eta ? " · " + fmtTime(pr.next.eta) : ""}`;
-  $("p-dest").textContent = `${fmtInt(pr.to_go_nm)} nm${pr.dest_eta ? " · ETA " + fmtTime(pr.dest_eta) : ""}`;
+  const when = (ts) => (ts ? ` · ${fmtTime(ts)}${untilText(ts) ? ` (${untilText(ts)})` : ""}` : "");
+  $("p-next").textContent = `${pr.next.ident} · ${pr.next.dist_nm} nm${when(pr.next.eta)}`;
+  $("p-dest").textContent = `${fmtInt(pr.to_go_nm)} nm${when(pr.dest_eta)}`;
   $("p-tod-row").classList.toggle("hidden", pr.tod_nm == null);
   $("p-tod").textContent = pr.tod_nm != null ? `in ${fmtInt(pr.tod_nm)} nm` : "";
   $("p-off").classList.toggle("hidden", !pr.off_route);
   $("p-off").textContent = `Off route · ${pr.xtk_nm} nm`;
 }
+
+// The line between departure and arrival on the flight card, with the aircraft on it as far
+// along as the flight has got (along the plan's route when there's one).
+function renderTrackBar(f, pr, planned) {
+  let frac = null;
+  if (f.phase === "landed") frac = 1;
+  else if (pr?.total_nm > 0) frac = 1 - pr.to_go_nm / pr.total_nm;
+  else if (planned || f.phase === "taxi_out") frac = 0;
+  $("fc-track").classList.toggle("hidden", frac == null);
+  if (frac == null) return;
+  const pct = `${(Math.max(0, Math.min(1, frac)) * 100).toFixed(1)}%`;
+  $("fc-fill").style.width = pct;
+  $("fc-plane").style.left = pct;
+}
+
+// UTC clock in the header ("1432Z"): the time pilots and ATC work in.
+function tickUtc() {
+  const d = new Date();
+  $("utc").textContent = `${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}Z`;
+}
+tickUtc();
+setInterval(tickUtc, 5000);
 
 function planVsActual(f, plan) {
   const row = (label, planned, actual, fmt, tolerance) => {
@@ -1108,6 +1277,7 @@ const TrafficCanvas = L.Canvas.extend({
     const ctx = this._ctx, map = this._map, b = this._bounds;
     if (!ctx || !b) return;
     const labels = map.getZoom() >= TRAFFIC_LABEL_MIN_ZOOM;
+    const mid = map.getCenter().lng;  // near the date line, show aircraft on the side in view
     const taken = [];  // label boxes already drawn, to skip overlapping ones
     this._hits = [];
     ctx.save();
@@ -1116,7 +1286,7 @@ const TrafficCanvas = L.Canvas.extend({
     ctx.lineJoin = "round";
     for (const { list, style } of this._sets.values()) {
       for (const a of list) {
-        const pt = map.latLngToLayerPoint([a.lat, a.lon]);
+        const pt = map.latLngToLayerPoint([a.lat, a.lon + shiftNear(a.lon, mid)]);
         if (pt.x < b.min.x - 20 || pt.y < b.min.y - 20 || pt.x > b.max.x + 20 || pt.y > b.max.y + 20) continue;
         this._hits.push({ x: pt.x, y: pt.y, a, style });
         ctx.save();

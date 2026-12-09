@@ -35,8 +35,13 @@ LATCH_ARM_AGL_FT = 30.0  # the sim's touchdown value seen above this height belo
 MIN_LOGGED_NM = 2.0  # unfinished flights shorter than this are not worth keeping
 POINT_INTERVAL_AIR_S = 5.0
 POINT_INTERVAL_GROUND_S = 10.0
-POINT_HEADING_CHANGE = 10.0
+POINT_HEADING_CHANGE = 5.0  # a point every 5 degrees of turn: enough for the map to draw smooth curves
 FLUSH_INTERVAL_S = 30.0
+# The sim stopped answering (a freeze, a long load, a crash): the flight stays open this long, and
+# carries on if the sim comes back with the aircraft where it could have got to in the meantime.
+SUSPEND_GRACE_S = 15 * 60.0
+GATE_POINTS_MAX = 120  # parked position plus pushback, kept before block off so the line starts at the gate
+GATE_POINT_INTERVAL_S = 2.0
 
 
 class FlightTracker:
@@ -61,6 +66,8 @@ class FlightTracker:
         self.points: list[tuple] = []
         self.last_point: tuple[float, float] | None = None  # (t, heading)
         self.last_flush = 0.0
+        self.suspended_at: float | None = None
+        self.gate_points: list[tuple] = []  # before a flight: where the aircraft was parked, then pushback
 
     def status(self) -> dict:
         f = self.flight
@@ -87,6 +94,16 @@ class FlightTracker:
             return []  # paused, or a sim menu reporting a null position
         events: list[str] = []
         prev = self.prev
+
+        if self.suspended_at is not None:
+            # Back after the sim stopped answering. Same flight unless it's another sim or aircraft;
+            # a jump further than it could have flown while away is caught as a teleport below.
+            self.suspended_at = None
+            if prev is not None and (t.sim != prev.sim or (t.aircraft and prev.aircraft and t.aircraft != prev.aircraft)):
+                events += self.end("new aircraft")
+                prev = None
+            else:
+                log.info("Sim back: flight %s carries on", self.flight_id)
 
         if prev is not None and self._is_teleport(prev, t):
             events += self.end("teleport")
@@ -115,7 +132,28 @@ class FlightTracker:
             self._record_point(t, force=bool(events))
             if events or t.timestamp - self.last_flush > FLUSH_INTERVAL_S:
                 self._flush()
+        else:
+            self._note_gate(t)
         return events
+
+    def suspend(self, now: float) -> list[str]:
+        """The sim stopped answering. Keep the flight open for a while (see SUSPEND_GRACE_S) rather
+        than ending it: a sim that froze or stuttered for a few seconds carries on the same flight.
+        A flight parked after landing ends now, as closing the sim at the gate is normal."""
+        if self.flight_id is None or (self.phase == "landed" and self.prev is not None
+                                      and self.prev.ground_speed_kt <= STOPPED_KT):
+            return self.end("disconnect")
+        if self.suspended_at is None:
+            self._flush()
+            self.suspended_at = now
+            log.info("Sim stopped answering: flight %s kept open for %d min", self.flight_id, SUSPEND_GRACE_S // 60)
+        return []
+
+    def expire(self, now: float) -> list[str]:
+        """End a suspended flight once the sim has been away for longer than the grace period."""
+        if self.suspended_at is not None and now - self.suspended_at >= SUSPEND_GRACE_S:
+            return self.end("disconnect")
+        return []
 
     def end(self, reason: str = "disconnect") -> list[str]:
         """The sim went away (or the aircraft was moved): close out the current flight."""
@@ -217,6 +255,30 @@ class FlightTracker:
         return []
 
     # ---------------------------------------------------------------- helpers
+    def _note_gate(self, t: Telemetry) -> None:
+        """No flight yet: remember where the aircraft is parked, and its pushback, so the flight's
+        line can start at the gate rather than where it reached taxi speed."""
+        if not t.on_ground:
+            self.gate_points = []
+        elif t.ground_speed_kt <= STOPPED_KT:
+            self.gate_points = [self._point(t)]
+        elif len(self.gate_points) < GATE_POINTS_MAX and (
+                not self.gate_points or t.timestamp - self.gate_points[-1][0] >= GATE_POINT_INTERVAL_S):
+            self.gate_points.append(self._point(t))
+
+    @staticmethod
+    def _point(t: Telemetry) -> tuple:
+        return (
+            t.timestamp,
+            round(t.lat, 6),
+            round(t.lon, 6),
+            round(t.alt_ft),
+            round(t.ground_speed_kt),
+            round(t.vs_fpm),
+            round(t.heading),
+            int(t.on_ground),
+        )
+
     @staticmethod
     def _lifted_off(t: Telemetry) -> bool:
         return not t.on_ground and (t.ground_speed_kt > LIFTOFF_KT or t.agl_ft > LIFTOFF_AGL_FT)
@@ -256,6 +318,8 @@ class FlightTracker:
         }
         if t.on_ground:
             self._link_plan(t.lat, t.lon)
+            self.points = self.gate_points  # the line starts where the aircraft was parked
+        self.gate_points = []
         self.flight_id = self.logbook.create_flight(status="active", **self.flight)
         log.info("Flight %s started (%s) at %s", self.flight_id, t.sim, dep["ident"] or "unknown")
 
@@ -305,18 +369,7 @@ class FlightTracker:
             turned = abs((t.heading - last_hdg + 540) % 360 - 180) > POINT_HEADING_CHANGE
             if t.timestamp - last_t < interval and not turned:
                 return
-        self.points.append(
-            (
-                t.timestamp,
-                round(t.lat, 6),
-                round(t.lon, 6),
-                round(t.alt_ft),
-                round(t.ground_speed_kt),
-                round(t.vs_fpm),
-                round(t.heading),
-                int(t.on_ground),
-            )
-        )
+        self.points.append(self._point(t))
         self.last_point = (t.timestamp, t.heading)
 
     def _flush(self) -> None:

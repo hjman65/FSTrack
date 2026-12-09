@@ -180,3 +180,66 @@ def test_back_to_back_flights(tracker):
     full_flight(tracker, f)
     flights = tracker.logbook.list_flights()
     assert [x["status"] for x in flights] == ["complete", "complete"]
+
+
+def _airborne(tracker, f):
+    run(tracker, f, 3)  # parked at the gate
+    run(tracker, f, 5, ground_speed_kt=15)
+    run(tracker, f, 3, ground_speed_kt=140)
+    run(tracker, f, 60, on_ground=False, ground_speed_kt=250, agl_ft=5000)
+
+
+def test_sim_freeze_keeps_the_same_flight(tracker):
+    """The sim stops answering for a while (a freeze or a long stutter): when it's back, the same
+    flight carries on, so the map's line isn't cut and no second flight is logged."""
+    f = Flight()
+    _airborne(tracker, f)
+    flight_id = tracker.flight_id
+    assert tracker.suspend(f.t.timestamp) == []
+    assert tracker.flight_id == flight_id
+    f.t = replace(f.t, timestamp=f.t.timestamp + 20)  # 20 s frozen, flying on meanwhile
+    run(tracker, f, 3)
+    ev = run(tracker, f, 30)
+    assert ev == []
+    assert tracker.flight_id == flight_id and tracker.phase == "airborne"
+    [row] = tracker.logbook.list_flights()
+    assert row["status"] == "active"
+
+
+def test_sim_away_too_long_ends_the_flight(tracker):
+    f = Flight()
+    _airborne(tracker, f)
+    now = f.t.timestamp
+    tracker.suspend(now)
+    assert tracker.expire(now + 60) == []
+    assert tracker.expire(now + 16 * 60) == ["incomplete:disconnect"]
+    assert tracker.flight_id is None
+
+
+def test_back_somewhere_else_after_freeze_is_a_new_flight(tracker):
+    f = Flight()
+    _airborne(tracker, f)
+    tracker.suspend(f.t.timestamp)
+    f.t = replace(f.t, lat=10.0, lon=10.0, timestamp=f.t.timestamp + 5)
+    ev = run(tracker, f, 1)
+    assert ev[0] == "incomplete:teleport"
+
+
+def test_parked_after_landing_ends_at_once_on_disconnect(tracker):
+    f = Flight()
+    ev = full_flight(tracker, f)
+    assert ev[-1] == "block_on"
+    run(tracker, f, 2)
+    assert tracker.suspend(f.t.timestamp) == []  # no flight going: nothing to keep
+
+
+def test_line_starts_at_the_gate(tracker):
+    f = Flight()
+    run(tracker, f, 5)  # parked
+    gate = (round(f.t.lat, 6), round(f.t.lon, 6))
+    run(tracker, f, 10, ground_speed_kt=3)  # pushback, below block-off speed
+    run(tracker, f, 10, ground_speed_kt=15)
+    track = tracker.logbook.get_flight(tracker.flight_id)["track"]
+    assert (track[0][1], track[0][2]) == gate
+    assert track[0][0] < tracker.flight["block_off"]
+    assert len(track) >= 5

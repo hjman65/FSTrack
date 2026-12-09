@@ -10,7 +10,10 @@
 </head>
 <body data-view="live">
   <header>
-    <div class="brand">FS<span>Track</span></div>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg></span>
+      <span class="brand-name">FS<span>Track</span></span>
+    </div>
     <nav>
       <button class="tab active" data-view="live">Live</button>
       <button class="tab" data-view="plan">Flight plan</button>
@@ -19,6 +22,7 @@
     </nav>
     <button id="update-chip" class="chip update hidden" title="A new version of FSTrack is available">Update available</button>
     <div id="conn" class="pill off"><i></i><span>Connecting…</span></div>
+    <div id="utc" class="utc" title="Time now in UTC (Zulu)"></div>
     <button id="version" class="version" title="Check for updates"></button>
   </header>
 
@@ -27,31 +31,47 @@
 
     <!-- Live view -->
     <section id="live" class="view">
-      <div id="flightcard" class="card">
-        <div class="row between">
+      <div id="flightcard" class="card fc">
+        <div class="fc-top">
           <span id="phase" class="phase idle">No flight</span>
-          <button id="follow" class="chip on" title="Keep the map centred on the aircraft">Follow</button>
+          <button id="follow" class="chip on" title="Keep the map centred on the aircraft">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="7.5"/></svg>Follow</button>
         </div>
-        <div id="route" class="route">—</div>
-        <div id="callsign" class="muted"></div>
-        <div id="sched" class="sched hidden">
-          <div class="row between"><span id="s-dep-l">Departure</span><span id="s-dep-d"></span></div>
-          <div class="sched-times">Sched <span id="s-std"></span> · <span id="s-etd-l">Exp</span> <span id="s-etd"></span></div>
-          <div class="row between"><span id="s-arr-l">Arrival</span><span id="s-arr-d"></span></div>
-          <div class="sched-times">Sched <span id="s-sta"></span> · Exp <span id="s-eta"></span></div>
+        <div class="fc-id"><span id="callsign"></span><span id="aircraft"></span></div>
+
+        <div class="fc-route">
+          <div class="fc-end">
+            <div id="r-dep" class="fc-code">—</div>
+            <div id="sched-dep" class="fc-times hidden">
+              <div id="s-etd" class="fc-time"></div><s id="s-std" class="fc-sched"></s>
+              <div id="s-dep-d" class="fc-note"></div>
+            </div>
+          </div>
+          <div class="fc-end right">
+            <div id="r-arr" class="fc-code">—</div>
+            <div id="sched-arr" class="fc-times hidden">
+              <div id="s-eta" class="fc-time"></div><s id="s-sta" class="fc-sched"></s>
+              <div id="s-arr-d" class="fc-note"></div>
+            </div>
+          </div>
         </div>
-        <dl class="grid3">
+        <div id="fc-track" class="fc-track hidden" aria-hidden="true">
+          <div class="fc-rail"><i id="fc-fill"></i></div>
+          <svg id="fc-plane" viewBox="0 0 24 24"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>
+        </div>
+
+        <div id="progress" class="progress-box hidden">
+          <div class="row between"><span class="muted">Next fix</span><span id="p-next"></span></div>
+          <div class="row between"><span class="muted">To go</span><span id="p-dest"></span></div>
+          <div class="row between" id="p-tod-row"><span class="muted">Top of descent</span><span id="p-tod"></span></div>
+          <div id="p-off" class="offroute hidden">Off route</div>
+        </div>
+
+        <dl class="fc-stats">
           <div><dt>Elapsed</dt><dd id="f-elapsed">—</dd></div>
           <div><dt>Distance</dt><dd id="f-dist">—</dd></div>
           <div><dt>Landing</dt><dd id="f-land">—</dd></div>
         </dl>
-        <div id="progress" class="progress-box hidden">
-          <div class="row between"><span class="muted">Next</span><span id="p-next"></span></div>
-          <div class="row between"><span class="muted">To destination</span><span id="p-dest"></span></div>
-          <div class="row between" id="p-tod-row"><span class="muted">Top of descent</span><span id="p-tod"></span></div>
-          <div id="p-off" class="offroute hidden">Off route</div>
-        </div>
-        <div id="aircraft" class="muted"></div>
       </div>
 
       <div id="instruments" class="card strip">
