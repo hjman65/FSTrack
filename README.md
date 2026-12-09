@@ -82,7 +82,13 @@ part before that, from its departure airport curving into the real path. A dashe
 on to its arrival airport, when it has one, until it has landed there. Click anywhere else on the
 map and the lines go away. Departure and arrival come from the pilot's VATSIM flight plan, or for
 MSFS's own AI traffic, from MSFS. Only the airports are drawn, not the waypoints between them.
-Your own aircraft always has its line behind it, in the same altitude colours.
+Your own aircraft always has its line behind it, in the same altitude colours, starting afresh
+with each new flight (as soon as it's loaded in the sim).
+
+On the ground, lines follow the airport's taxiways and runways (from the airport diagram): where
+two recorded positions are far apart, say a rollout and a turn-off within one minute of
+recording, the way between them is found along the taxi network rather than drawn across the
+grass.
 
 Neither the sims nor VATSIM keep where an aircraft has been, so it's recorded as it flies:
 

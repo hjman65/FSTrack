@@ -183,6 +183,8 @@ const planeIcon = L.divIcon({ className: "", html: PLANE_SVG, iconSize: [40, 40]
 let planeMarker = null;
 const trail = new AltLine(map, { weight: 3, opacity: 0.85, interactive: false });
 let trailPts = [];  // [lat, lon, alt_ft, on ground]
+let trailFix = null;  // the last position from the sim: { lat, lon, t, gs }
+let trailGap = false;  // the sim has been away (or in its menus) since then
 let trailFlightId = null;
 let follow = true;
 let firstFix = true;
@@ -261,8 +263,10 @@ function render(s) {
   $("f-dist").textContent = f.flight_id ? `${f.distance_nm} nm` : "—";
   $("f-land").innerHTML = f.landing_vs_fpm != null ? `<span class="${lrClass(f.landing_vs_fpm)}">${lrText(f.landing_vs_fpm)}</span>` : "—";
 
-  if (t) updatePlane(t, f);
-  else if (planeMarker) { map.removeLayer(planeMarker); planeMarker = null; }
+  // The sim went away or is in its menus (no position): whatever comes next may be a new flight.
+  if (!s.connected || !t || (Math.abs(t.lat) < 0.01 && Math.abs(t.lon) < 0.01)) trailGap = true;
+  else updatePlane(t, f);
+  if (!t && planeMarker) { map.removeLayer(planeMarker); planeMarker = null; }
   renderTraffic(s.traffic);
 
   for (const e of s.events) {
@@ -278,8 +282,21 @@ function updatePlane(t, f) {
   const svg = planeMarker.getElement()?.querySelector("svg");
   if (svg) svg.style.transform = `rotate(${t.heading}deg)`;
 
-  // Your aircraft always has its line behind it. A new flight starts it afresh from the flight's
-  // logged track; between flights it stays and keeps growing.
+  // Your aircraft always has its line behind it, and a new flight starts it afresh: when the
+  // logbook starts a flight (from its logged track, from block off), and before that as soon as
+  // a new flight is loaded: back from the sim's menus with no flight going, or moved further
+  // than it could have flown (a new flight somewhere else, or a slew).
+  const fix = { lat: t.lat, lon: t.lon, t: t.timestamp, gs: t.ground_speed_kt || 0 };
+  const pt = [t.lat, t.lon, t.alt_ft, !!t.on_ground];
+  if (trailFix) {
+    const jumped = L.latLng(trailFix.lat, trailFix.lon).distanceTo(ll);
+    const dt = Math.max(1, fix.t - trailFix.t);
+    const couldFly = (Math.max(trailFix.gs, fix.gs, 100) * dt / 3600 * 3 + 1) * 1852;
+    const newFlight = trailGap ? !f.flight_id || jumped > 1000 : jumped > couldFly;
+    if (newFlight) { trailPts = [pt]; trail.set(trailPts); }
+  }
+  trailFix = fix;
+  trailGap = false;
   if (f.flight_id !== trailFlightId) {
     trailFlightId = f.flight_id;
     if (f.flight_id) {
@@ -293,12 +310,8 @@ function updatePlane(t, f) {
       });
     }
   }
-  const pt = [t.lat, t.lon, t.alt_ft, !!t.on_ground];
   const lastPt = trailPts[trailPts.length - 1];
-  const moved = lastPt ? L.latLng(lastPt[0], lastPt[1]).distanceTo(ll) : Infinity;
-  // A jump of more than 50 km between updates is a teleport (a new flight or slew): start over.
-  if (lastPt && !f.flight_id && moved > 50e3) { trailPts = [pt]; trail.set(trailPts); }
-  else if (moved > 30) { trailPts.push(pt); trail.add(pt); }
+  if (!lastPt || L.latLng(lastPt[0], lastPt[1]).distanceTo(ll) > 30) { trailPts.push(pt); trail.add(pt); }
   if (view === "live" && (follow || firstFix)) {
     if (firstFix) map.setView(ll, 11); else map.panTo(ll, { animate: true, duration: 0.25 });
     firstFix = false;

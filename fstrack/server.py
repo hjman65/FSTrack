@@ -18,6 +18,7 @@ from .logbook import Logbook
 from .phone import TOKEN_COOKIE, PairError, PhoneServer
 from .plan import PlanManager, Settings
 from .service import TrackerService
+from .taxi import TaxiRoutes
 from .updater import Updater
 from .vatsim import Vatsim, VatsimError
 from .vatsim_atc import AirspaceData, VatsimATC
@@ -49,6 +50,8 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     weather = weather or Weather()
     vatsim = vatsim or Vatsim()
     vatsim_atc = vatsim_atc or VatsimATC(vatsim, AirspaceData(None))  # no data dir: kept in memory only
+    # Trails on the ground follow the taxiways (needs airport diagrams).
+    taxi = TaxiRoutes(airports, diagrams) if airports is not None and diagrams is not None else None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -241,9 +244,10 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     async def trail(aircraft_id: str) -> dict:
         """Where another aircraft has been: sim traffic since FSTrack saw it; VATSIM pilots from
         takeoff, with FSTrack's recorder."""
-        if aircraft_id.startswith("vatsim-"):
-            return {"points": await asyncio.to_thread(vatsim.full_trail, aircraft_id)}
-        return {"points": service.trails.get(aircraft_id)}
+        def get() -> list:
+            pts = vatsim.full_trail(aircraft_id) if aircraft_id.startswith("vatsim-") else service.trails.get(aircraft_id)
+            return taxi.apply(pts) if taxi else pts
+        return {"points": await asyncio.to_thread(get)}
 
     @app.get("/api/vatsim/atc")
     async def vatsim_controllers() -> dict:

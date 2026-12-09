@@ -20,6 +20,7 @@ from pathlib import Path
 from . import __version__, simbrief
 from .airports import AirportDB
 from .diagrams import DiagramError, DiagramStore
+from .taxi import TaxiRoutes
 from .plan import PlanManager, Settings
 from .vatsim import Vatsim, VatsimError
 from .vatsim_atc import AirspaceData, VatsimATC
@@ -70,6 +71,7 @@ class StandaloneApi:
         self.vatsim = vatsim or Vatsim()
         self.vatsim_atc = vatsim_atc or VatsimATC(self.vatsim, AirspaceData(data_dir / "vatsim"))
         self.diagrams = diagrams or DiagramStore(data_dir / "diagrams", airports)
+        self.taxi = TaxiRoutes(airports, self.diagrams)
         r = re.compile
         self.routes = [
             ("GET", r(r"/api/status"), self.status),
@@ -91,7 +93,7 @@ class StandaloneApi:
             ("GET", r(r"/api/vatsim/atc"), lambda q, b: self._vatsim(self.vatsim_atc.current)),
             # No sim here, so only VATSIM pilots have trails.
             ("GET", r(r"/api/trail/(?P<aircraft_id>[^/]+)"),
-             lambda q, b, aircraft_id: {"points": self.vatsim.full_trail(aircraft_id)}),
+             lambda q, b, aircraft_id: {"points": self.taxi.apply(self.vatsim.full_trail(aircraft_id))}),
             ("GET", r(r"/api/flights"), lambda q, b: []),  # the logbook is on the PC
         ]
 
