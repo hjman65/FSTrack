@@ -604,18 +604,33 @@ map.getContainer().classList.add("hide-wpt");
 
 function drawRoute(fixes, layer, { labels }) {
   if (!fixes || fixes.length < 2) return null;
-  const pts = fixes.map((f) => [f.lat, f.lon]);
+  // Make longitudes continuous from the origin, so a route over the date line (KSLC-RJTT) goes the
+  // short way across the Pacific instead of back across the whole map. When it runs off the edge of
+  // the world, draw a second copy shifted by 360 so the far end shows up at its real place too.
+  const pts = [];
+  fixes.forEach((f, i) => {
+    const prev = i ? pts[i - 1][1] : f.lon;
+    pts.push([f.lat, f.lon + 360 * Math.round((prev - f.lon) / 360)]);
+  });
+  const lons = pts.map((p) => p[1]);
+  const shifts = [0];
+  if (Math.max(...lons) > 180) shifts.push(-360);
+  if (Math.min(...lons) < -180) shifts.push(360);
+  for (const s of shifts) drawRouteCopy(fixes, pts.map(([lat, lon]) => [lat, lon + s]), layer, labels);
+  return L.latLngBounds(pts);
+}
+
+function drawRouteCopy(fixes, pts, layer, labels) {
   L.polyline(pts, { color: PLAN_COLOR, weight: 2.5, opacity: 0.85, dashArray: "8 6", interactive: false }).addTo(layer);
   fixes.forEach((f, i) => {
     const end = i === 0 || i === fixes.length - 1;
-    const m = L.circleMarker([f.lat, f.lon], {
+    const m = L.circleMarker(pts[i], {
       radius: end ? 5 : 3.5, color: PLAN_COLOR, weight: 2, fillColor: "#0b1220", fillOpacity: 1,
     }).addTo(layer);
     const alt = f.alt_ft != null && !end ? ` · ${f.alt_ft >= 18000 ? "FL" + Math.round(f.alt_ft / 100) : fmtInt(f.alt_ft) + " ft"}` : "";
     m.bindTooltip(`${esc(f.ident)}${f.via && f.via !== "DCT" ? " via " + esc(f.via) : ""}${alt}`, labels
       ? { permanent: true, direction: "right", offset: [6, 0], className: "wpt-label" } : {});
   });
-  return L.latLngBounds(pts);
 }
 
 async function loadPlan(id) {
