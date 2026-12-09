@@ -47,7 +47,7 @@ class TrackerService:
             self._thread.join(timeout=5)
         with self.lock:
             if self.tracker.suspended_at is not None:  # closing while waiting for the sim to come back
-                self._emit(self.tracker.end("disconnect"), None)
+                self._emit(self.tracker.shutdown(), None)
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -126,10 +126,10 @@ class TrackerService:
         finally:
             src.close()
             with self.lock:
-                # Shutting down ends the flight; the sim going quiet only pauses it, so a freeze or
-                # a stutter doesn't end it (and start a new one, with a new line, when it's back).
+                # Neither FSTrack closing (an update) nor the sim going quiet ends the flight: it's
+                # left open and carries on, with its line, when both are back.
                 if self._stop.is_set():
-                    self._emit(self.tracker.end("disconnect"), self.latest)
+                    self._emit(self.tracker.shutdown(), self.latest)
                 else:
                     self._emit(self.tracker.suspend(time.time()), self.latest)
                 self.source = None

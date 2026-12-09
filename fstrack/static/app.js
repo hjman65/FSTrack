@@ -205,6 +205,7 @@ let trailFix = null;  // the last position from the sim: { lat, lon, t, gs }
 let trailGap = false;  // the sim has been away (or in its menus) since then
 let trailFlightId = null;
 let trailLoads = 0;  // counts track requests, so only the newest one is used
+let trailLanded = false;  // the line includes a landing: the next departure starts a new one
 let follow = true;
 let firstFix = true;
 
@@ -429,25 +430,33 @@ function updatePlane(t, f) {
     const jumped = L.latLng(trailFix.lat, trailFix.lon).distanceTo([t.lat, t.lon]);
     const dt = Math.max(1, fix.t - trailFix.t);
     const couldFly = (Math.max(trailFix.gs, fix.gs, 100) * dt / 3600 * 3 + 1) * 1852;
-    if (jumped > couldFly) snap = true;  // moved by the sim (slew, new flight): no gliding across
-    if (f.flight_id && f.flight_id === trailFlightId) resync = trailGap || jumped > couldFly;
-    else if (!f.flight_id && (trailGap ? jumped > 1000 : jumped > couldFly)) {
+    // Moved further than it could have flown (a new flight loaded somewhere else, or a slew), or
+    // back from the sim's menus somewhere else with no flight going: a new line.
+    if (jumped > couldFly || (!f.flight_id && trailGap && jumped > 1000)) {
+      snap = true;
       trailPts = [pt];
+      trailLanded = false;
       trail.set(shiftPts(trailPts, ownShift));
-    }
+    } else if (f.flight_id && f.flight_id === trailFlightId && trailGap) resync = true;
   }
   trailFix = fix;
   trailGap = false;
   if (f.flight_id !== trailFlightId) {
     trailFlightId = f.flight_id;
     if (f.flight_id) {
-      // A new flight: keep only what's happened since it started until its log arrives.
-      const since = Math.min(f.block_off || Infinity, f.takeoff || Infinity, t.timestamp) - 1;
-      trailPts = trailPts.filter((p) => p[4] >= since);
-      trail.set(shiftPts(trailPts, ownShift));
+      // A new departure after a landing starts a new line (its log brings back the gate and
+      // pushback). Otherwise the line carries on: the logbook can start its flight again in the
+      // same place (FSTrack restarted, say), and that's still the same flight to you.
+      if (trailLanded) {
+        const since = Math.min(f.block_off || Infinity, f.takeoff || Infinity, t.timestamp) - 1;
+        trailPts = trailPts.filter((p) => p[4] >= since);
+        trailLanded = false;
+        trail.set(shiftPts(trailPts, ownShift));
+      }
       resync = true;
     }
   }
+  if (f.phase === "landed") trailLanded = true;
   if (resync) loadTrail(f.flight_id);
   // Joins the line once the aircraft has been drawn there (every 30 m, more often in turns).
   moveOwn({ t: t.timestamp, lat: t.lat, lon, hdg: t.heading || 0, pt }, snap);
@@ -466,7 +475,10 @@ function loadTrail(id) {
     // track rows: [t, lat, lon, alt_ft, gs_kt, vs_fpm, hdg, on_ground]
     const lastT = d.track[d.track.length - 1][0];
     const logged = ownCurve(d.track);
-    trailPts = unwrapBack(logged.concat(trailPts.filter((p) => p[4] > lastT)));
+    // The log fills in its own stretch; what the page has from before and after it stays.
+    const firstT = d.track[0][0];
+    const before = trailPts.filter((p) => p[4] < firstT - 0.5), after = trailPts.filter((p) => p[4] > lastT);
+    trailPts = unwrapBack(before.concat(logged, after));
     trail.set(shiftPts(trailPts, ownShift));
   }).catch(() => { if (n === trailLoads) setTimeout(() => trailFlightId === id && loadTrail(id), 5000); });
 }
@@ -474,19 +486,20 @@ function loadTrail(id) {
 // Your logged track ([t, lat, lon, alt_ft, gs_kt, vs_fpm, hdg, on_ground] rows, a few seconds or a
 // few degrees of turn apart) as a smooth line: between two points it follows the curve that leaves
 // the first and reaches the second along each one's heading (as VATSIM pilots' trails do), with
-// points every ~40 m and every degree of turn in turns. Straight stretches need no extra points. [lat, lon, ft, on ground]
+// points every ~40 m and every degree of turn in turns. Straight stretches need no extra points.
+// [lat, lon, ft, on ground, t, heading], like the points the page adds itself.
 function ownCurve(track) {
   const pts = track.map((r) => ({ t: r[0], lat: r[1], lon: r[2], alt_ft: r[3], ground_speed_kt: r[4], heading: r[6], ground: !!r[7] }));
   const out = [];
   for (let i = 0; i < pts.length; i++) {
     const A = pts[i], B = pts[i + 1];
-    out.push([A.lat, A.lon, A.alt_ft, A.ground]);
+    out.push([A.lat, A.lon, A.alt_ft, A.ground, A.t, A.heading]);
     if (!B || Math.abs(turnTo(A.heading, B.heading)) < 2 || B.t - A.t > 120) continue;
     const arc = Math.max(distNm(A, B), ((A.ground_speed_kt + B.ground_speed_kt) / 2) * (B.t - A.t) / 3600);
     const n = Math.min(24, Math.max(Math.ceil(arc / 0.02), Math.ceil(Math.abs(turnTo(A.heading, B.heading)))));  // ~40 m and 1° apart
     for (let j = 1; j < n; j++) {
       const p = pathBetween(A, B, j / n);
-      out.push([p.lat, p.lon, p.alt_ft, p.ground]);
+      out.push([p.lat, p.lon, p.alt_ft, p.ground, A.t + (B.t - A.t) * j / n, p.heading]);
     }
   }
   return out;

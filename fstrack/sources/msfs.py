@@ -51,7 +51,7 @@ STRING_VARS: dict[str, tuple[bytes, bytes]] = {
     "title": (b"TITLE", b"String"),
 }
 REQUIRED = ("lat", "lon", "alt_ft", "gs_kt", "on_ground")
-MAX_FAILED_READS = 20
+NO_DATA_TIMEOUT_S = 15.0  # MSFS hitches for seconds when loading scenery: don't call that gone
 
 
 class MSFSSource(SimSource):
@@ -64,6 +64,7 @@ class MSFSSource(SimSource):
         self.requests: dict[str, object] = {}
         self.aircraft = ""
         self.failed_reads = 0
+        self.no_data_since: float | None = None
         self.traffic_reader: MSFSTraffic | None = None
 
     def connect(self) -> bool:
@@ -79,6 +80,7 @@ class MSFSSource(SimSource):
         self.requests = {k: Request(d, self.sm, _time=FAST.get(k, self.cache_ms)) for k, d in SIMVARS.items()}
         self.aircraft = self._read_aircraft()
         self.failed_reads = 0
+        self.no_data_since: float | None = None
         try:
             self.traffic_reader = MSFSTraffic(self.sm)
         except Exception as exc:  # noqa: BLE001 - traffic is optional; tracking must still work
@@ -127,10 +129,13 @@ class MSFSSource(SimSource):
             raise ConnectionError(f"SimConnect error: {exc}") from exc
         if not all(k in v for k in REQUIRED):
             self.failed_reads += 1
-            if self.failed_reads > MAX_FAILED_READS:
+            if self.no_data_since is None:
+                self.no_data_since = time.monotonic()
+            elif time.monotonic() - self.no_data_since > NO_DATA_TIMEOUT_S:
                 raise ConnectionError("MSFS stopped answering")
             return None
         self.failed_reads = 0
+        self.no_data_since = None
         return Telemetry(
             sim="msfs",
             timestamp=time.time(),

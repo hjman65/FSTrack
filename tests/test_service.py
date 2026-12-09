@@ -59,4 +59,5 @@ def test_freeze_keeps_the_flight(monkeypatch):
         assert not any(e["event"].startswith(("incomplete", "started_airborne")) for e in list(svc.events)[1:])
     finally:
         svc.stop()
-    assert tracker.flight_id is None  # closed on shutdown
+    # Closing FSTrack (to update it, say) leaves the flight open to carry on after.
+    assert tracker.logbook.list_flights()[0]["status"] == "active"

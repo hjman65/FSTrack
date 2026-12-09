@@ -66,8 +66,8 @@ class Logbook:
             for col, typ in MIGRATIONS.items():
                 if col not in have:
                     self.db.execute(f"ALTER TABLE flights ADD COLUMN {col} {typ}")
-            # A crash or kill mid-flight leaves "active" rows behind.
-            self.db.execute("UPDATE flights SET status = 'incomplete' WHERE status = 'active'")
+            # Flights still "active" were going when FSTrack last closed (an update, a restart, a
+            # crash): the tracker picks the newest back up if the aircraft is still there.
             self.db.commit()
 
     def create_flight(self, **fields) -> int:
@@ -115,6 +115,18 @@ class Logbook:
         with self.lock:
             row = self.db.execute("SELECT summary, ofp_html FROM plans WHERE ofp_id = ?", (ofp_id,)).fetchone()
         return (json.loads(row[0]), row[1]) if row else (None, None)
+
+    def unfinished(self) -> list[tuple[dict, tuple | None]]:
+        """Flights left "active", newest first, each with its last logged point."""
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM flights WHERE status = 'active' ORDER BY id DESC").fetchall()
+            out = []
+            for r in rows:
+                last = self.db.execute(
+                    "SELECT t, lat, lon, alt_ft, gs_kt, vs_fpm, hdg, on_ground FROM track WHERE flight_id = ? "
+                    "ORDER BY t DESC LIMIT 1", (r["id"],)).fetchone()
+                out.append((dict(r), tuple(last) if last else None))
+        return out
 
     def delete_flight(self, flight_id: int) -> bool:
         with self.lock:

@@ -238,8 +238,46 @@ def test_line_starts_at_the_gate(tracker):
     run(tracker, f, 5)  # parked
     gate = (round(f.t.lat, 6), round(f.t.lon, 6))
     run(tracker, f, 10, ground_speed_kt=3)  # pushback, below block-off speed
+    run(tracker, f, 30, ground_speed_kt=0)  # stopped to start engines: the pushback is kept
     run(tracker, f, 10, ground_speed_kt=15)
     track = tracker.logbook.get_flight(tracker.flight_id)["track"]
     assert (track[0][1], track[0][2]) == gate
     assert track[0][0] < tracker.flight["block_off"]
-    assert len(track) >= 5
+    pushback = [p for p in track if p[0] < tracker.flight["block_off"]]
+    assert len(pushback) >= 3
+
+
+def test_fstrack_restart_carries_on_the_flight(airports):
+    """FSTrack closes (an update) while taxiing and starts again: same flight, same line."""
+    book = Logbook(":memory:")
+    first = FlightTracker(book, airports)
+    f = Flight()
+    run(first, f, 3)
+    run(first, f, 20, ground_speed_kt=15)
+    flight_id = first.flight_id
+    assert first.shutdown() == []
+    second = FlightTracker(book, airports)  # FSTrack started again
+    f.t = replace(f.t, timestamp=f.t.timestamp + 40)
+    assert run(second, f, 10, ground_speed_kt=15) == []
+    assert second.flight_id == flight_id and second.phase == "taxi_out"
+    ev = run(second, f, 20, ground_speed_kt=140, ias_kt=140) + run(second, f, 5, on_ground=False, ground_speed_kt=150, agl_ft=200)
+    assert "takeoff" in ev
+    [row] = book.list_flights()
+    assert row["id"] == flight_id and row["dep_ident"] == "KSEA"
+    track = book.get_flight(flight_id)["track"]
+    assert track[0][0] < row["block_off"]  # still from the gate
+
+
+def test_fstrack_restart_somewhere_else_drops_the_old_flight(airports):
+    book = Logbook(":memory:")
+    first = FlightTracker(book, airports)
+    f = Flight()
+    run(first, f, 3)
+    run(first, f, 20, ground_speed_kt=15)
+    first.shutdown()
+    second = FlightTracker(book, airports)
+    g = Flight(start=(45.5887, -122.5975))
+    g.t = replace(g.t, timestamp=f.t.timestamp + 60)
+    run(second, g, 3)
+    assert second.flight_id is None
+    assert book.list_flights() == []  # never took off: dropped, as before

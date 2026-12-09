@@ -40,8 +40,8 @@ FLUSH_INTERVAL_S = 30.0
 # The sim stopped answering (a freeze, a long load, a crash): the flight stays open this long, and
 # carries on if the sim comes back with the aircraft where it could have got to in the meantime.
 SUSPEND_GRACE_S = 15 * 60.0
-GATE_POINTS_MAX = 120  # parked position plus pushback, kept before block off so the line starts at the gate
-GATE_POINT_INTERVAL_S = 2.0
+GATE_POINTS_MAX = 600  # parked position, pushback and slow moves, kept before block off so the line starts at the gate
+GATE_POINT_MIN_M = 5.0
 
 
 class FlightTracker:
@@ -50,6 +50,14 @@ class FlightTracker:
         self.airports = airports
         self.plans = plans
         self._reset()
+        # A flight left going when FSTrack last closed (an update, say): carried on if the aircraft
+        # turns out to be where it was. Older ones are closed now.
+        self.resumable: tuple[dict, tuple] | None = None
+        for row, last in logbook.unfinished():
+            if self.resumable is None and last is not None:
+                self.resumable = (row, last)
+            else:
+                self._close_left_over(row)
 
     # ------------------------------------------------------------------ state
     def _reset(self) -> None:
@@ -95,12 +103,17 @@ class FlightTracker:
         events: list[str] = []
         prev = self.prev
 
+        if self.resumable is not None and self.flight_id is None:
+            events += self._try_resume(t)
+            prev = self.prev
+
         if self.suspended_at is not None:
-            # Back after the sim stopped answering. Same flight unless it's another sim or aircraft;
-            # a jump further than it could have flown while away is caught as a teleport below.
+            # Back after the sim stopped answering: the same flight, unless it's another sim, or the
+            # aircraft jumped further than it could have flown while away (a teleport, below). Not
+            # the aircraft's name: MSFS gives its model code one time and its full title another.
             self.suspended_at = None
-            if prev is not None and (t.sim != prev.sim or (t.aircraft and prev.aircraft and t.aircraft != prev.aircraft)):
-                events += self.end("new aircraft")
+            if prev is not None and t.sim != prev.sim:
+                events += self.end("another sim")
                 prev = None
             else:
                 log.info("Sim back: flight %s carries on", self.flight_id)
@@ -151,9 +164,60 @@ class FlightTracker:
 
     def expire(self, now: float) -> list[str]:
         """End a suspended flight once the sim has been away for longer than the grace period."""
+        if self.resumable is not None and now - self.resumable[1][0] >= SUSPEND_GRACE_S:
+            self._close_left_over(self.resumable[0])
+            self.resumable = None
         if self.suspended_at is not None and now - self.suspended_at >= SUSPEND_GRACE_S:
             return self.end("disconnect")
         return []
+
+    def shutdown(self) -> list[str]:
+        """FSTrack is closing (often to update itself). A flight parked after landing is finished
+        as before; one still going is saved as it is and left open, so FSTrack carries it on when
+        it starts again, line and all, if the aircraft is still there."""
+        if self.flight_id is None:
+            return []
+        if self.phase == "landed" and self.prev is not None and self.prev.ground_speed_kt <= STOPPED_KT:
+            return self.end("disconnect")
+        self._flush()
+        log.info("Closing with flight %s going: left open to carry on", self.flight_id)
+        return []
+
+    def _try_resume(self, t: Telemetry) -> list[str]:
+        row, last = self.resumable
+        self.resumable = None
+        lt, lat, lon, _alt, gs = last[:5]
+        dt = max(0.1, t.timestamp - lt)
+        plausible = max(gs or 0.0, t.ground_speed_kt, 100.0) * dt / 3600.0 * 3 + 1.0
+        if row["sim"] != t.sim or dt > SUSPEND_GRACE_S or haversine_nm(lat, lon, t.lat, t.lon) > plausible:
+            self._close_left_over(row)
+            return []
+        self.flight_id = row["id"]
+        self.flight = {k: row.get(k) for k in (
+            "sim", "aircraft", "dep_ident", "dep_name", "dep_lat", "dep_lon", "block_off", "takeoff",
+            "landing_vs_fpm", "landing_g", "landing", "fuel_off_kg", "fuel_on_kg", "plan_id", "callsign")}
+        self.flight["distance_nm"] = row.get("distance_nm") or 0.0
+        self.flight["max_alt_ft"] = row.get("max_alt_ft") or 0.0
+        self.flight["landings"] = row.get("landings") or 0
+        if not t.on_ground:
+            self.phase = "airborne"
+        elif self.flight["landings"]:
+            self.phase = "landed"
+        elif self.flight["takeoff"]:
+            self.phase = "airborne"  # landed while FSTrack was closed: the next sample is the touchdown
+        else:
+            self.phase = "taxi_out"
+        self.last_flush = t.timestamp
+        log.info("Carrying on flight %s (%s) from before FSTrack restarted", self.flight_id, self.phase)
+        return []
+
+    def _close_left_over(self, row: dict) -> None:
+        """A flight left open that won't be carried on: kept as incomplete, or dropped if it never
+        got going (as when a flight ends without leaving the ground)."""
+        if not row.get("takeoff") or (not row.get("landings") and (row.get("distance_nm") or 0) < MIN_LOGGED_NM):
+            self.logbook.delete_flight(row["id"])
+        else:
+            self.logbook.update_flight(row["id"], status="incomplete", notes="ended: FSTrack closed")
 
     def end(self, reason: str = "disconnect") -> list[str]:
         """The sim went away (or the aircraft was moved): close out the current flight."""
@@ -256,15 +320,16 @@ class FlightTracker:
 
     # ---------------------------------------------------------------- helpers
     def _note_gate(self, t: Telemetry) -> None:
-        """No flight yet: remember where the aircraft is parked, and its pushback, so the flight's
-        line can start at the gate rather than where it reached taxi speed."""
+        """No flight yet: remember where the aircraft was parked and everywhere it has moved since
+        (pushback, stopping to start engines, creeping forward), so the flight's line starts at the
+        gate rather than where it reached taxi speed. Starts again after a flight, or a teleport."""
         if not t.on_ground:
             self.gate_points = []
-        elif t.ground_speed_kt <= STOPPED_KT:
-            self.gate_points = [self._point(t)]
-        elif len(self.gate_points) < GATE_POINTS_MAX and (
-                not self.gate_points or t.timestamp - self.gate_points[-1][0] >= GATE_POINT_INTERVAL_S):
+            return
+        last = self.gate_points[-1] if self.gate_points else None
+        if last is None or haversine_nm(last[1], last[2], t.lat, t.lon) * 1852 >= GATE_POINT_MIN_M:
             self.gate_points.append(self._point(t))
+            del self.gate_points[:-GATE_POINTS_MAX]
 
     @staticmethod
     def _point(t: Telemetry) -> tuple:
