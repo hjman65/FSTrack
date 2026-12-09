@@ -42,12 +42,13 @@ MIGRATIONS = {
     "callsign": "TEXT",
     "fuel_off_kg": "REAL",
     "fuel_on_kg": "REAL",
+    "landing_g": "REAL",
 }
 
 FLIGHT_FIELDS = (
     "status sim aircraft dep_ident dep_name dep_lat dep_lon arr_ident arr_name arr_lat arr_lon "
     "block_off takeoff landing block_on distance_nm max_alt_ft landing_vs_fpm landings notes "
-    "plan_id callsign fuel_off_kg fuel_on_kg"
+    "plan_id callsign fuel_off_kg fuel_on_kg landing_g"
 ).split()
 
 

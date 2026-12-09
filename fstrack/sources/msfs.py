@@ -40,7 +40,12 @@ SIMVARS: dict[str, tuple[bytes, bytes]] = {
     "on_ground": (b"SIM ON GROUND", b"Bool"),
     "eng_running": (b"GENERAL ENG COMBUSTION:1", b"Bool"),
     "fuel_kg": (b"FUEL TOTAL QUANTITY WEIGHT", b"Kilograms"),
+    # Set by the sim at the instant of contact and held until the next touchdown.
+    "td_vs": (b"PLANE TOUCHDOWN NORMAL VELOCITY", b"Feet per minute"),
+    "g": (b"G FORCE", b"GForce"),
 }
+# Read these every poll rather than from the cache: the touchdown G peak only lasts a moment.
+FAST = {"g": 0, "on_ground": 0}
 STRING_VARS: dict[str, tuple[bytes, bytes]] = {
     "atc_model": (b"ATC MODEL", b"String"),
     "title": (b"TITLE", b"String"),
@@ -71,7 +76,7 @@ class MSFSSource(SimSource):
             log.debug("SimConnect connect failed: %s", exc)
             self.sm = None
             return False
-        self.requests = {k: Request(d, self.sm, _time=self.cache_ms) for k, d in SIMVARS.items()}
+        self.requests = {k: Request(d, self.sm, _time=FAST.get(k, self.cache_ms)) for k, d in SIMVARS.items()}
         self.aircraft = self._read_aircraft()
         self.failed_reads = 0
         try:
@@ -145,6 +150,9 @@ class MSFSSource(SimSource):
             engines_running=(v["eng_running"] >= 0.5) if "eng_running" in v else None,
             fuel_kg=v.get("fuel_kg"),
             aircraft=self.aircraft,
+            g_force=v.get("g"),
+            # 0 until the first touchdown of the session; the sign varies, so make it a sink rate.
+            touchdown_vs_fpm=-abs(v["td_vs"]) if v.get("td_vs") else None,
         )
 
     def close(self) -> None:

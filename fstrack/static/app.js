@@ -53,6 +53,12 @@ function lrClass(vs) {
   return a < 240 ? "lr-good" : a < 600 ? "lr-ok" : "lr-hard";
 }
 const lrText = (vs) => (vs == null ? "—" : `${Math.round(vs)} fpm`);
+// Peak load factor at touchdown: up to 1.3 G is smooth, 1.6 G and over is hard.
+const gClass = (g) => (g == null ? "" : g < 1.3 ? "lr-good" : g < 1.6 ? "lr-ok" : "lr-hard");
+const gText = (g) => (g == null ? "—" : `${Number(g).toFixed(2)} G`);
+// Landing rate, with the touchdown G after it when there is one.
+const landingHtml = (vs, g) => vs == null ? "—"
+  : `<span class="${lrClass(vs)}">${lrText(vs)}</span>${g != null ? ` · <span class="${gClass(g)}">${gText(g)}</span>` : ""}`;
 const PHASE_LABEL = { idle: "No flight", taxi_out: "Taxi out", airborne: "Airborne", landed: "Landed" };
 
 // -------------------------------------------------------------------- map
@@ -182,7 +188,8 @@ const PLANE_SVG = `<svg class="plane" viewBox="0 0 24 24" width="40" height="40"
 const planeIcon = L.divIcon({ className: "", html: PLANE_SVG, iconSize: [40, 40], iconAnchor: [20, 20] });
 let planeMarker = null;
 const trail = new AltLine(map, { weight: 3, opacity: 0.85, interactive: false });
-let trailPts = [];  // [lat, lon, alt_ft, on ground]
+let trailPts = [];  // [lat, lon, alt_ft, on ground]; longitudes kept continuous over the date line
+let ownShift = 0;  // 360° multiple the plane and its line are drawn shifted by, to sit near the view
 let trailFix = null;  // the last position from the sim: { lat, lon, t, gs }
 let trailGap = false;  // the sim has been away (or in its menus) since then
 let trailFlightId = null;
@@ -257,11 +264,14 @@ function render(s) {
   else $("route").textContent = f.flight_id ? `${f.dep_ident || "????"} → ····` : "—";
   $("callsign").textContent = planned && p.callsign ? `${p.callsign}${p.aircraft_icao ? " · " + p.aircraft_icao : ""}` : "";
   renderProgress(planned ? s.progress : null);
+  renderSched(planned ? p : null, f, s.progress);
   if ((p?.ofp_id || null) !== loadedPlanId) loadPlan(p?.ofp_id || null);
   const start = f.block_off || f.takeoff;
   $("f-elapsed").textContent = start && t ? fmtDur(t.timestamp - start) : "—";
   $("f-dist").textContent = f.flight_id ? `${f.distance_nm} nm` : "—";
-  $("f-land").innerHTML = f.landing_vs_fpm != null ? `<span class="${lrClass(f.landing_vs_fpm)}">${lrText(f.landing_vs_fpm)}</span>` : "—";
+  $("f-land").innerHTML = f.landing_vs_fpm != null
+    ? `<span class="${lrClass(f.landing_vs_fpm)}">${lrText(f.landing_vs_fpm)}</span>${f.landing_g != null
+      ? `<small class="${gClass(f.landing_g)}">${gText(f.landing_g)}</small>` : ""}` : "—";
 
   // The sim went away or is in its menus (no position): whatever comes next may be a new flight.
   if (!s.connected || !t || (Math.abs(t.lat) < 0.01 && Math.abs(t.lon) < 0.01)) trailGap = true;
@@ -275,10 +285,27 @@ function render(s) {
   lastEventSeq = s.events.length ? s.events[s.events.length - 1].seq : (lastEventSeq ?? 0);
 }
 
-function updatePlane(t, f) {
-  const ll = [t.lat, t.lon];
+// The map repeats east-west, and panning past the date line jumps to the next copy of the world,
+// so draw your aircraft and its line on whichever copy is nearest the middle of the view.
+const shiftNear = (lon, ref) => 360 * Math.round((ref - lon) / 360);
+const shiftPts = (pts, s) => (s ? pts.map((p) => [p[0], p[1] + s, ...p.slice(2)]) : pts);
+function placeOwn(lat, lon) {
+  const s = shiftNear(lon, map.getCenter().lng);
+  if (s !== ownShift) { ownShift = s; trail.set(shiftPts(trailPts, s)); }
+  const ll = [lat, lon + s];
   if (!planeMarker) planeMarker = L.marker(ll, { icon: planeIcon, interactive: false, pane: "ownship" }).addTo(map);
   else planeMarker.setLatLng(ll);
+  return ll;
+}
+map.on("moveend", () => {
+  if (planeMarker) { const m = planeMarker.getLatLng(); placeOwn(m.lat, m.lng - ownShift); }
+});
+
+function updatePlane(t, f) {
+  // Keep the line's longitudes continuous: past 180° east carries on at 181°, not -179°.
+  const prevPt = trailPts[trailPts.length - 1];
+  const lon = prevPt ? t.lon + shiftNear(t.lon, prevPt[1]) : t.lon;
+  const ll = placeOwn(t.lat, lon);
   const svg = planeMarker.getElement()?.querySelector("svg");
   if (svg) svg.style.transform = `rotate(${t.heading}deg)`;
 
@@ -287,13 +314,13 @@ function updatePlane(t, f) {
   // a new flight is loaded: back from the sim's menus with no flight going, or moved further
   // than it could have flown (a new flight somewhere else, or a slew).
   const fix = { lat: t.lat, lon: t.lon, t: t.timestamp, gs: t.ground_speed_kt || 0 };
-  const pt = [t.lat, t.lon, t.alt_ft, !!t.on_ground];
+  const pt = [t.lat, lon, t.alt_ft, !!t.on_ground];
   if (trailFix) {
     const jumped = L.latLng(trailFix.lat, trailFix.lon).distanceTo(ll);
     const dt = Math.max(1, fix.t - trailFix.t);
     const couldFly = (Math.max(trailFix.gs, fix.gs, 100) * dt / 3600 * 3 + 1) * 1852;
     const newFlight = trailGap ? !f.flight_id || jumped > 1000 : jumped > couldFly;
-    if (newFlight) { trailPts = [pt]; trail.set(trailPts); }
+    if (newFlight) { trailPts = [pt]; trail.set(shiftPts(trailPts, ownShift)); }
   }
   trailFix = fix;
   trailGap = false;
@@ -305,13 +332,13 @@ function updatePlane(t, f) {
       fetch(`api/flights/${f.flight_id}`).then((r) => r.ok && r.json()).then((d) => {
         if (!d || trailFlightId !== d.id) return;
         // track rows: [t, lat, lon, alt_ft, gs_kt, vs_fpm, hdg, on_ground]
-        trailPts = d.track.map((p) => [p[1], p[2], p[3], !!p[7]]).concat(trailPts);
-        trail.set(trailPts);
+        trailPts = unwrapBack(d.track.map((p) => [p[1], p[2], p[3], !!p[7]]).concat(trailPts));
+        trail.set(shiftPts(trailPts, ownShift));
       });
     }
   }
   const lastPt = trailPts[trailPts.length - 1];
-  if (!lastPt || L.latLng(lastPt[0], lastPt[1]).distanceTo(ll) > 30) { trailPts.push(pt); trail.add(pt); }
+  if (!lastPt || L.latLng(lastPt[0], lastPt[1]).distanceTo([t.lat, lon]) > 30) { trailPts.push(pt); trail.add(shiftPts([pt], ownShift)[0]); }
   if (view === "live" && (follow || firstFix)) {
     if (firstFix) map.setView(ll, 11); else map.panTo(ll, { animate: true, duration: 0.25 });
     firstFix = false;
@@ -325,7 +352,8 @@ function onEvent(ev) {
     block_off: "Block off: flight started",
     started_airborne: "Flight started (in the air)",
     takeoff: "Takeoff",
-    touchdown: `Touchdown: ${arg} fpm`,
+    // "touchdown" fires at contact; "landing" ~2 s later with the sim's own figures and the G.
+    landing: `Landing: ${ev.split(":")[1]} fpm${ev.split(":")[2] ? ` · ${Number(ev.split(":")[2]).toFixed(2)} G` : ""}`,
     bounce: "Bounce!",
     block_on: "Block on: flight saved to logbook",
     incomplete: "Flight saved as incomplete",
@@ -360,7 +388,7 @@ function flightRow(f) {
     <div class="r">${esc(f.dep_ident || "????")} → ${esc(f.arr_ident || "????")} ${tag}</div>
     <div class="right r">${start && end ? fmtDur(end - start) : "—"}</div>
     <div class="meta">${fmtDate(start)} · ${f.callsign ? esc(f.callsign) + " · " : ""}${esc(f.aircraft || "unknown")} · ${esc(simName(f.sim))}</div>
-    <div class="right meta">${fmtInt(f.distance_nm)} nm · <span class="${lrClass(f.landing_vs_fpm)}">${lrText(f.landing_vs_fpm)}</span></div>
+    <div class="right meta">${fmtInt(f.distance_nm)} nm · ${landingHtml(f.landing_vs_fpm, f.landing_g)}</div>
   </div>`;
 }
 const simName = (s) => ({ msfs: "MSFS", xplane: "X-Plane", demo: "Demo" })[s] || s;
@@ -399,6 +427,7 @@ async function showFlight(id) {
       <div><dt>Distance</dt><dd>${fmtInt(f.distance_nm)} nm</dd></div>
       <div><dt>Max altitude</dt><dd>${fmtInt(f.max_alt_ft)} ft</dd></div>
       <div><dt>Landing rate</dt><dd class="${lrClass(f.landing_vs_fpm)}">${lrText(f.landing_vs_fpm)}</dd></div>
+      <div><dt>Touchdown G</dt><dd class="${gClass(f.landing_g)}">${gText(f.landing_g)}</dd></div>
       <div><dt>Landings</dt><dd>${f.landings ?? 0}</dd></div>
     </dl>
     <dt>Altitude profile</dt>
@@ -760,6 +789,47 @@ async function airportCard(elId, label, ap) {
     ${freqs ? `<table><tr><th>Freq</th><th>MHz</th><th></th></tr>${freqs}</table>` : ""}
     ${!info ? `<div class="muted">Runway and frequency data still loading or unavailable.</div>` : ""}
   </div>`;
+}
+
+// Scheduled vs expected times for a SimBrief plan. Departure is off-block (out): the expected time
+// is the scheduled one until it passes without the aircraft moving, then it slips with the clock;
+// once off block it's the actual time. Arrival is on-block (in), worked out from how far the flight
+// has got, at the plan's pace for the rest of it, plus the planned taxi in.
+function renderSched(p, f, pr) {
+  const box = $("sched");
+  const show = !!(p && (p.sched_out || p.sched_in));
+  box.classList.toggle("hidden", !show);
+  if (!show) return;
+  const now = Date.now() / 1000;
+  const air = p.est_air_s, block = p.est_block_s;
+  const taxiIn = p.taxi_in_s ?? (block != null && air != null ? Math.max(0, block - air) / 2 : 0);
+
+  let out = null, outActual = false;
+  if (f.block_off) { out = f.block_off; outActual = true; }
+  else if (!f.takeoff && p.sched_out) out = Math.max(p.sched_out, now);
+
+  let inn = null;
+  if (f.landing) inn = f.landing + taxiIn;
+  else if (f.takeoff && air != null) {
+    const frac = pr?.total_nm > 0 ? pr.to_go_nm / pr.total_nm : null;
+    inn = frac != null ? now + air * frac + taxiIn : f.takeoff + air + taxiIn;
+  } else if (out != null && block != null) inn = out + block;
+
+  const show1 = (lab, labDone, done, sched, exp, ids) => {
+    $(ids[0]).textContent = done ? labDone : lab;
+    if (ids[0] === "s-dep-l") $("s-etd-l").textContent = done ? "Actual" : "Exp";
+    $(ids[1]).textContent = fmtTime(sched);
+    $(ids[2]).textContent = exp != null ? fmtTime(exp) : "—";
+    const d = $(ids[3]);
+    if (sched && exp != null) {
+      const min = Math.round((exp - sched) / 60);
+      const by = Math.abs(min) >= 60 ? `${Math.floor(Math.abs(min) / 60)}h ${pad(Math.abs(min) % 60)}m` : `${Math.abs(min)} min`;
+      d.textContent = min === 0 ? "On time" : min < 0 ? `Early ${by}` : `Delayed ${by}`;
+      d.className = min === 0 ? "ontime" : min < 0 ? "early" : min >= 15 ? "late very" : "late";
+    } else { d.textContent = ""; d.className = ""; }
+  };
+  show1("Departure", "Departed", outActual, p.sched_out, out, ["s-dep-l", "s-std", "s-etd", "s-dep-d"]);
+  show1("Arrival", "Arrived", false, p.sched_in, inn, ["s-arr-l", "s-sta", "s-eta", "s-arr-d"]);
 }
 
 function renderProgress(pr) {

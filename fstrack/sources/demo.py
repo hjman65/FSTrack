@@ -51,6 +51,7 @@ class DemoSource(SimSource):
         self.fuel = 7800.0  # kg
         self.last = None  # wall time of previous step
         self.touchdown_vs = -180.0
+        self.touchdown_latch: float | None = None
 
     def connect(self) -> bool:
         self._reset()
@@ -132,6 +133,7 @@ class DemoSource(SimSource):
                 self.vs = self.touchdown_vs
             if self.alt <= DEST[2] + 0.5:
                 self.alt = DEST[2]
+                self.touchdown_latch = self.touchdown_vs
                 self._to("rollout")
         elif p == "rollout":
             self.vs = 0.0
@@ -196,5 +198,7 @@ class DemoSource(SimSource):
             engines_running=self.engines,
             fuel_kg=round(self.fuel, 1),
             aircraft="B738",
+            g_force=1.24 if self.phase == "rollout" and self.phase_t < 1.0 else 1.0,
+            touchdown_vs_fpm=self.touchdown_latch,
         )
 

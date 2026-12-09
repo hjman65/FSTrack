@@ -58,8 +58,45 @@ for _i in range(1, TRAFFIC_TARGETS + 1):
     ]
     TRAFFIC_REFS += [(f"t{_i}_fid{k}", f"{TCAS}/targets/flight_id[{_i * 8 + k}]") for k in range(8)]
     TRAFFIC_REFS += [(f"t{_i}_typ{k}", f"{TCAS}/targets/icao_type[{_i * 8 + k}]") for k in range(4)]
+# For the landing rate: streamed fast, and checked packet by packet, so the frame the gear first
+# carries weight is caught. X-Plane has no touchdown value of its own.
+TOUCHDOWN_HZ = 50
+TOUCHDOWN_REFS: list[tuple[str, str]] = [
+    ("td_vy", "sim/flightmodel/position/local_vy"),  # m/s, up positive
+    ("td_gear_n", "sim/flightmodel/forces/fnrml_gear"),  # newtons the gear carries
+    ("td_g", "sim/flightmodel/forces/g_nrml"),
+]
 # Every dataref we subscribe to; the list index is the RREF index X-Plane echoes back.
-ALL_REFS = DATAREFS + TRAFFIC_REFS
+ALL_REFS = DATAREFS + TRAFFIC_REFS + TOUCHDOWN_REFS
+TD_START = len(DATAREFS) + len(TRAFFIC_REFS)
+MS_TO_FPM = 196.850394
+GEAR_LOADED_N = 1.0
+
+
+class TouchdownWatch:
+    """Catches the sink rate at the frame the gear first carries weight, and the peak G between reads."""
+
+    def __init__(self):
+        self.loaded: bool | None = None
+        self.last_vy: float | None = None
+        self.touchdown_fpm: float | None = None
+        self.peak_g: float | None = None
+
+    def frame(self, vy: float | None, gear_n: float | None, g: float | None) -> None:
+        if g is not None:
+            self.peak_g = g if self.peak_g is None else max(self.peak_g, g)
+        if gear_n is not None:
+            loaded = gear_n > GEAR_LOADED_N
+            if loaded and self.loaded is False:
+                sink = min(v for v in (vy, self.last_vy, 0.0) if v is not None)
+                self.touchdown_fpm = round(sink * MS_TO_FPM, 1)
+            self.loaded = loaded
+        if vy is not None:
+            self.last_vy = vy
+
+    def take_peak_g(self) -> float | None:
+        g, self.peak_g = self.peak_g, None
+        return g
 
 
 def _chars(v: dict[str, float], prefix: str, n: int) -> str:
@@ -112,7 +149,8 @@ def decode_rref_reply(packet: bytes) -> dict[int, float]:
     return out
 
 
-def values_to_telemetry(v: dict[str, float], now: float) -> Telemetry:
+def values_to_telemetry(v: dict[str, float], now: float, g_force: float | None = None,
+                        touchdown_vs_fpm: float | None = None) -> Telemetry:
     icao = "".join(chr(int(v.get(f"icao{i}", 0))) for i in range(ICAO_BYTES))
     icao = icao.split("\x00", 1)[0].strip()
     return Telemetry(
@@ -133,6 +171,8 @@ def values_to_telemetry(v: dict[str, float], now: float) -> Telemetry:
         engines_running=v["eng_running"] >= 0.5,
         fuel_kg=v.get("fuel_kg"),
         aircraft=icao,
+        g_force=g_force,
+        touchdown_vs_fpm=touchdown_vs_fpm,
     )
 
 
@@ -147,6 +187,7 @@ class XPlaneSource(SimSource):
         self.sock: socket.socket | None = None
         self.values: dict[str, float] = {}
         self.last_rx = 0.0
+        self.touchdown = TouchdownWatch()
 
     def _subscribe(self, freq: int, start: int = 0, end: int = len(DATAREFS)) -> None:
         assert self.sock is not None
@@ -165,10 +206,15 @@ class XPlaneSource(SimSource):
             except ConnectionResetError:
                 # Windows reports ICMP "port unreachable" this way when X-Plane is not running.
                 return got
+            frame: dict[str, float] = {}
             for idx, val in decode_rref_reply(packet).items():
                 if 0 <= idx < len(ALL_REFS):
                     self.values[ALL_REFS[idx][0]] = val
+                    if idx >= TD_START:
+                        frame[ALL_REFS[idx][0]] = val
                     got = True
+            if frame:
+                self.touchdown.frame(frame.get("td_vy"), frame.get("td_gear_n"), frame.get("td_g"))
 
     def connect(self) -> bool:
         self.close()
@@ -177,6 +223,7 @@ class XPlaneSource(SimSource):
             self.sock.bind(("0.0.0.0", 0))
             self.sock.setblocking(False)
             self._subscribe(self.rate_hz)
+            self._subscribe(TOUCHDOWN_HZ, TD_START, len(ALL_REFS))
         except OSError:
             self.close()
             return False
@@ -186,7 +233,7 @@ class XPlaneSource(SimSource):
                 self.last_rx = time.time()
                 # Only once X-Plane answers: no point sending hundreds of requests to nobody.
                 try:
-                    self._subscribe(TRAFFIC_HZ, len(DATAREFS), len(ALL_REFS))
+                    self._subscribe(TRAFFIC_HZ, len(DATAREFS), TD_START)
                 except OSError:
                     pass
                 return True
@@ -206,7 +253,7 @@ class XPlaneSource(SimSource):
             return None
         if not all(k in self.values for k in REQUIRED):
             return None
-        return values_to_telemetry(self.values, now)
+        return values_to_telemetry(self.values, now, self.touchdown.take_peak_g(), self.touchdown.touchdown_fpm)
 
     def traffic(self) -> list[TrafficAircraft] | None:
         return values_to_traffic(self.values) if self.sock is not None else None
@@ -220,3 +267,4 @@ class XPlaneSource(SimSource):
             self.sock.close()
         self.sock = None
         self.values = {}
+        self.touchdown = TouchdownWatch()

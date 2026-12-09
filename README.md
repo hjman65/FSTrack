@@ -17,7 +17,8 @@ your aircraft, its trail and live instruments. It also records each flight in yo
   - Departure and arrival airports come from the nearest airport in the public-domain
     [OurAirports](https://ourairports.com/data/) data, which is downloaded once.
   - It records block time, air time, distance flown and max altitude.
-  - It records the **landing rate**, ignoring bounces and counting touch-and-goes.
+  - It records the **landing rate** and the **touchdown G**, ignoring bounces and counting
+    touch-and-goes.
   - Each flight keeps a recorded track. You can replay it on the map, colour-coded by altitude, with
     an altitude profile.
   - You can export any flight as GeoJSON.
@@ -168,6 +169,10 @@ You then get:
 - **Live progress:** the next waypoint with its distance and ETA, distance and ETA to your
   destination, and distance to top of descent. An **Off route** warning appears if you're more than
   5 nm off course; it stays quiet near the airports, where radar vectors are normal.
+- **Departure and arrival times:** the scheduled off-block and on-block times from the plan next to
+  the expected ones, and whether you're **early** or **delayed** and by how much. Until you push
+  back, a missed departure time slips with the clock; the arrival follows from how far you've got,
+  at the plan's pace for the rest of the flight, plus the planned taxi in.
 - **Briefing cards** for departure and arrival: the METAR, runways with the planned runway
   highlighted, and frequencies.
 - **The full OFP** inside FSTrack, plus a link to SimBrief's PDF.
@@ -277,8 +282,16 @@ fstrack [--sim auto|msfs|xplane|demo] [--port 8787] [--host 127.0.0.1]
 |----------|--------------------------------------------------------------------|
 | Taxi out | On the ground and moving faster than 5 kt (this is the block off)  |
 | Airborne | Off the ground and faster than 40 kt or higher than 20 ft AGL      |
-| Landed   | Back on the ground; the landing rate is the worst sink rate over the last 1.5 s |
+| Landed   | Back on the ground                                                 |
 | Complete | Stopped with engines off for 5 s, or stopped for 3 min with engines on |
+
+**Landing rate.** In MSFS it's the sim's own touchdown value (`PLANE TOUCHDOWN NORMAL VELOCITY`),
+fixed at the instant of contact. X-Plane has no such value, so FSTrack streams the vertical speed and
+the load on the gear 50 times a second and takes the sink rate in the frame the gear first carries
+weight. If neither is available, it falls back to the worst sink rate over the 1.5 s before touchdown.
+**Touchdown G** is the highest load factor in the 2 s after contact (bounces included). In X-Plane every
+50 Hz frame counts; in MSFS it's read about 10 times a second, so a very short spike can be missed.
+Up to 1.3 G shows green, up to 1.6 G amber, and above that red.
 
 ## Development
 

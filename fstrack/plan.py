@@ -107,7 +107,11 @@ class PlanManager:
             if not p:
                 return None
             return {"ofp_id": p["ofp_id"], "callsign": p["callsign"], "origin": p["origin"]["icao"],
-                    "destination": p["destination"]["icao"], "aircraft_icao": p["aircraft_icao"]}
+                    "destination": p["destination"]["icao"], "aircraft_icao": p["aircraft_icao"],
+                    # For the departure and arrival times on the Live card.
+                    "sched_out": p.get("sched_out"), "sched_in": p.get("sched_in"),
+                    "est_block_s": p.get("est_block_s"), "est_air_s": p.get("est_air_s"),
+                    "taxi_in_s": p.get("taxi_in_s")}
 
     def match_origin(self, lat: float, lon: float) -> dict | None:
         """The plan, if a flight starting here is departing from its origin."""

@@ -8,7 +8,7 @@ import pytest
 from fstrack.logbook import Logbook
 from fstrack.sources import demo as demo_mod
 from fstrack.sources.demo import DemoSource
-from fstrack.sources.xplane import ALL_REFS, XPlaneSource, decode_rref_reply, encode_rref_request
+from fstrack.sources.xplane import ALL_REFS, TouchdownWatch, XPlaneSource, decode_rref_reply, encode_rref_request
 from fstrack.tracker import FlightTracker
 
 
@@ -140,8 +140,25 @@ def test_demo_flight_produces_a_complete_logbook_entry(monkeypatch):
         events += tracker.update(src.read())
         if "block_on" in events:
             break
-    assert [e.split(":")[0] for e in events] == ["block_off", "takeoff", "touchdown", "block_on"]
+    assert [e.split(":")[0] for e in events] == ["block_off", "takeoff", "touchdown", "landing", "block_on"]
     [row] = tracker.logbook.list_flights()
     assert 100 < row["distance_nm"] < 140
     assert row["max_alt_ft"] == pytest.approx(9000, abs=50)
-    assert -400 < row["landing_vs_fpm"] < 0
+    assert row["landing_vs_fpm"] == -180  # the demo's own touchdown value
+    assert row["landing_g"] == pytest.approx(1.24)
+
+
+def test_xplane_touchdown_watch():
+    w = TouchdownWatch()
+    w.frame(-3.0, 0.0, 1.0)  # in the air, first frame: no landing yet
+    assert w.touchdown_fpm is None
+    w.frame(-1.4, 0.0, 1.02)  # flare
+    w.frame(-1.1, 52000.0, 1.35)  # wheels carry weight: sink is the worst of this frame and the last
+    w.frame(0.0, 61000.0, 1.12)
+    assert w.touchdown_fpm == pytest.approx(-275.6, abs=0.1)
+    assert w.take_peak_g() == pytest.approx(1.35) and w.take_peak_g() is None
+    w.frame(0.0, 60000.0, 1.0)  # still rolling out: no new touchdown
+    assert w.touchdown_fpm == pytest.approx(-275.6, abs=0.1)
+    w2 = TouchdownWatch()
+    w2.frame(0.0, 60000.0, 1.0)  # loaded already at the gate: not a landing
+    assert w2.touchdown_fpm is None

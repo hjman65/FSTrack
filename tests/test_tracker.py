@@ -63,7 +63,7 @@ def full_flight(tracker, f, touchdown_vs=-150):
 def test_complete_flight_is_logged(tracker):
     f = Flight()
     ev = full_flight(tracker, f, touchdown_vs=-212)
-    assert ev == ["block_off", "takeoff", "touchdown:-212", "block_on"]
+    assert ev == ["block_off", "takeoff", "touchdown:-212", "landing:-212:", "block_on"]
     assert tracker.phase == "idle"
     [row] = tracker.logbook.list_flights()
     assert row["status"] == "complete"
@@ -93,8 +93,37 @@ def test_bounce_keeps_first_touchdown(tracker):
     ev += run(tracker, f, 1, on_ground=True, agl_ft=0, ground_speed_kt=130)
     ev += run(tracker, f, 2, on_ground=False, agl_ft=25, vs_fpm=-100, ground_speed_kt=125)
     ev += run(tracker, f, 1, on_ground=True, agl_ft=0, ground_speed_kt=120)
-    assert ev == ["touchdown:-400", "bounce"]
+    assert ev == ["touchdown:-400", "landing:-400:", "bounce"]
     assert tracker.flight["landings"] == 1
+
+
+def test_sim_touchdown_value_and_peak_g(tracker):
+    """The sim's own touchdown sink rate replaces the sampled one; the G is the peak just after contact."""
+    f = Flight()
+    run(tracker, f, 5, ground_speed_kt=15)
+    run(tracker, f, 3, ground_speed_kt=140)
+    # Left over from an earlier landing: must not be taken for this one.
+    run(tracker, f, 60, on_ground=False, ground_speed_kt=200, agl_ft=2000, vs_fpm=500, touchdown_vs_fpm=-90.0, g_force=1.0)
+    ev = run(tracker, f, 1, on_ground=False, agl_ft=5, vs_fpm=-400, g_force=1.0)
+    # The sim's value arrives a poll after the on-ground flag.
+    ev += run(tracker, f, 1, on_ground=True, agl_ft=0, ground_speed_kt=130, g_force=1.18)
+    ev += run(tracker, f, 1, on_ground=True, agl_ft=0, ground_speed_kt=125, touchdown_vs_fpm=-263.4, g_force=1.41)
+    ev += run(tracker, f, 3, on_ground=True, agl_ft=0, ground_speed_kt=110, g_force=1.02)
+    assert ev == ["touchdown:-400", "landing:-263:1.41"]
+    assert tracker.flight["landing_vs_fpm"] == -263 and tracker.flight["landing_g"] == 1.41
+    assert tracker.status()["landing_g"] == 1.41
+    [row] = tracker.logbook.list_flights()
+    assert (row["landing_vs_fpm"], row["landing_g"]) == (-263, 1.41)
+
+
+def test_unchanged_sim_value_keeps_sampled_rate(tracker):
+    f = Flight()
+    run(tracker, f, 5, ground_speed_kt=15)
+    run(tracker, f, 3, ground_speed_kt=140)
+    run(tracker, f, 60, on_ground=False, ground_speed_kt=200, agl_ft=2000, vs_fpm=500, touchdown_vs_fpm=-90.0)
+    run(tracker, f, 1, on_ground=False, agl_ft=5, vs_fpm=-180)
+    ev = run(tracker, f, 4, on_ground=True, agl_ft=0, ground_speed_kt=120)
+    assert ev == ["touchdown:-180", "landing:-180:"]
 
 
 def test_touch_and_go_counts_two_landings(tracker):

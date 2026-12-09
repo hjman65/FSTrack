@@ -30,6 +30,8 @@ PARKED_ENGINES_OFF_S = 5.0  # stopped with engines off this long -> block on
 PARKED_ENGINES_ON_S = 180.0  # stopped with engines running this long -> block on
 BOUNCE_WINDOW_S = 10.0  # re-touchdown within this time is a bounce, not a new landing
 TOUCHDOWN_LOOKBACK_S = 1.5  # use the worst sink rate in this window before touchdown
+LANDING_SETTLE_S = 2.0  # after touchdown: wait this long for the sim's touchdown value and peak G
+LATCH_ARM_AGL_FT = 30.0  # the sim's touchdown value seen above this height belongs to an earlier landing
 MIN_LOGGED_NM = 2.0  # unfinished flights shorter than this are not worth keeping
 POINT_INTERVAL_AIR_S = 5.0
 POINT_INTERVAL_GROUND_S = 10.0
@@ -53,6 +55,9 @@ class FlightTracker:
         self.vs_history: deque[tuple[float, float]] = deque()
         self.stopped_since: float | None = None
         self.last_touchdown: float | None = None
+        self.latch_before: float | None = None  # sim's touchdown value from before this landing
+        self.settle_until: float | None = None  # a landing is being measured until then
+        self.latch_used = False
         self.points: list[tuple] = []
         self.last_point: tuple[float, float] | None = None  # (t, heading)
         self.last_flush = 0.0
@@ -65,9 +70,11 @@ class FlightTracker:
             "dep_ident": f.get("dep_ident"),
             "block_off": f.get("block_off"),
             "takeoff": f.get("takeoff"),
+            "landing": f.get("landing"),
             "distance_nm": round(f.get("distance_nm", 0.0), 1),
             "max_alt_ft": round(f.get("max_alt_ft", 0.0)),
             "landing_vs_fpm": f.get("landing_vs_fpm"),
+            "landing_g": f.get("landing_g"),
             "landings": f.get("landings", 0),
             "plan_id": f.get("plan_id"),
             "callsign": f.get("callsign"),
@@ -95,9 +102,13 @@ class FlightTracker:
             self.vs_history.append((t.timestamp, t.vs_fpm))
         while self.vs_history and t.timestamp - self.vs_history[0][0] > TOUCHDOWN_LOOKBACK_S:
             self.vs_history.popleft()
+        if not t.on_ground and t.agl_ft > LATCH_ARM_AGL_FT:
+            self.latch_before = t.touchdown_vs_fpm
 
         handler = getattr(self, f"_on_{self.phase}")
         events += handler(t)
+        if self.settle_until is not None and self.flight_id is not None:
+            events += self._measure_landing(t)
         self.prev = t
 
         if self.flight_id is not None:
@@ -161,12 +172,31 @@ class FlightTracker:
         self.stopped_since = None
         if bounce:
             return ["bounce"]
+        # A first figure from the sampled vertical speed; _measure_landing replaces it with the
+        # sim's own touchdown value when it has one, and adds the peak G.
         sink = min((vs for _, vs in self.vs_history), default=t.vs_fpm)
         self.flight["landing_vs_fpm"] = round(sink)
+        self.flight["landing_g"] = None
         self.flight["landing"] = t.timestamp
         self.flight["landings"] += 1
+        self.settle_until, self.latch_used = t.timestamp + LANDING_SETTLE_S, False
         self.logbook.update_flight(self.flight_id, **self._stats())
         return [f"touchdown:{round(sink)}"]
+
+    def _measure_landing(self, t: Telemetry) -> list[str]:
+        """Just after touchdown: take the sim's touchdown sink rate and the peak G of the impact."""
+        f = self.flight
+        latch = t.touchdown_vs_fpm
+        if not self.latch_used and latch is not None and latch != self.latch_before:
+            f["landing_vs_fpm"], self.latch_used = round(latch), True  # first change only: not a bounce
+        if t.g_force is not None:
+            f["landing_g"] = round(max(f.get("landing_g") or 0.0, t.g_force), 2)
+        if t.timestamp < self.settle_until:
+            return []
+        self.settle_until = None
+        self.logbook.update_flight(self.flight_id, **self._stats())
+        g = f["landing_g"]
+        return [f"landing:{f['landing_vs_fpm']}:{'' if g is None else g}"]
 
     def _on_landed(self, t: Telemetry) -> list[str]:
         if not t.on_ground and self._lifted_off(t):
@@ -216,6 +246,7 @@ class FlightTracker:
             "distance_nm": 0.0,
             "max_alt_ft": t.alt_ft,
             "landing_vs_fpm": None,
+            "landing_g": None,
             "landing": None,
             "landings": 0,
             "fuel_off_kg": t.fuel_kg if t.on_ground else None,
@@ -245,6 +276,7 @@ class FlightTracker:
             "distance_nm": round(f["distance_nm"], 2),
             "max_alt_ft": round(f["max_alt_ft"]),
             "landing_vs_fpm": f["landing_vs_fpm"],
+            "landing_g": f.get("landing_g"),
             "landing": f["landing"],
             "landings": f["landings"],
         }

@@ -159,6 +159,8 @@ def parse_ofp(raw: dict) -> dict:
         "est_air_s": est_air,
         "sched_out": _f(times, "sched_out"),
         "sched_in": _f(times, "sched_in"),
+        "taxi_out_s": _f(times, "taxi_out"),
+        "taxi_in_s": _f(times, "taxi_in"),
         "units": "lb" if units.startswith("lb") else "kg",
         "fuel_kg": {
             "block": kg(fuel, "plan_ramp"),

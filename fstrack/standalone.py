@@ -126,8 +126,8 @@ class StandaloneApi:
         """The same shape as the PC's live snapshot, with no sim and no flight."""
         return {
             "connected": False, "sim": None, "searching": [], "telemetry": None, "traffic": [], "events": [],
-            "flight": {"phase": "idle", "flight_id": None, "dep_ident": None, "block_off": None, "takeoff": None,
-                       "distance_nm": 0.0, "max_alt_ft": 0, "landing_vs_fpm": None, "landings": 0,
+            "flight": {"phase": "idle", "flight_id": None, "dep_ident": None, "block_off": None, "takeoff": None, "landing": None,
+                       "distance_nm": 0.0, "max_alt_ft": 0, "landing_vs_fpm": None, "landing_g": None, "landings": 0,
                        "plan_id": None, "callsign": None},
             "plan": self.plans.summary(), "progress": None, "version": __version__,
             "update": {"current": __version__, "available": False, "latest": None, "notes_url": None,

@@ -135,7 +135,9 @@ def test_plan_manager_import_persist_and_match(plans, tmp_path):
     assert plans.match_origin(47.45, -122.31)["ofp_id"] == plan["ofp_id"]
     assert plans.match_origin(45.58, -122.60) is None
     reloaded = PlanManager(tmp_path, plans.settings)
-    assert reloaded.summary()["callsign"] == "ASA1234"
+    summary = reloaded.summary()
+    assert summary["callsign"] == "ASA1234"
+    assert (summary["sched_out"], summary["sched_in"], summary["est_block_s"]) == (1796503600, 1796506900, 3300)
     reloaded.clear()
     assert PlanManager(tmp_path, plans.settings).summary() is None
 

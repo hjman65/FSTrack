@@ -30,6 +30,12 @@ class Telemetry:
     engines_running: bool | None = None  # None when the sim does not report it
     fuel_kg: float | None = None  # total fuel on board, None when unknown
     aircraft: str = ""
+    # Highest normal load factor (G) since the previous sample, or the current one when the
+    # source can't see between samples. None when the sim doesn't report it.
+    g_force: float | None = None
+    # Sink rate (fpm, negative) at the moment the wheels last touched, as caught by the sim or
+    # the source at the instant of contact. It stays put until the next touchdown. None if unknown.
+    touchdown_vs_fpm: float | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
