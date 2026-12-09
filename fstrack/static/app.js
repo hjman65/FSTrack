@@ -1065,6 +1065,10 @@ map.on("click", (e) => {
   const popup = L.popup({ offset: [0, -8] }).setLatLng([h.a.lat, h.a.lon]).setContent(h.style.details(h.a));
   trafficPopup = { id: h.a.id, details: h.style.details, color: h.style.color, popup };
   popup.openOn(map);
+  // Pan to show the popup when it opens, but never again: its contents change many times a
+  // second as the aircraft moves, and each change would pull the map back to it, so you
+  // couldn't look or zoom anywhere else while an aircraft is selected.
+  popup.options.autoPan = false;
   drawSelectedRoute(h.a);
 });
 map.on("popupclose", (e) => {
@@ -1286,7 +1290,9 @@ function trafficRenderer(layer, color, labelColor, details) {
         const a = (list || []).find((x) => x.id === trafficPopup.id);
         const pop = trafficPopup.popup;
         if (a && map.hasLayer(pop)) {
-          pop.setLatLng([a.lat, a.lon]).setContent(details(a));
+          pop.setLatLng([a.lat, a.lon]);
+          const html = details(a);
+          if (html !== pop.getContent()) pop.setContent(html);
           updateSelectedRoute(a);
           if (Date.now() - (trafficPopup.builtAt || 0) >= TRAIL_REFRESH_MS) drawSelectedRoute(a);
         }
