@@ -121,21 +121,6 @@ map.on("overlayadd overlayremove", (e) => {
   localStorage.setItem(OVERLAYS_KEY, JSON.stringify(overlayState));
 });
 
-// Flight paths are coloured by altitude: green on the ground, then cyan just after takeoff
-// through blue and indigo to purple at cruise (38,000 ft and up). A line is drawn as runs of
-// one colour, in 1,000 ft steps, each run sharing its end point with the next so it stays joined.
-const GROUND_COLOR = "#22c55e";
-const ALT_STOPS = [[0, [34, 211, 238]], [10000, [59, 130, 246]], [25000, [99, 102, 241]], [38000, [168, 85, 247]]];
-const altKey = (alt, ground) => (ground ? -1 : Math.max(0, Math.min(38, Math.round((alt || 0) / 1000))));
-function altColor(key) {
-  if (key < 0) return GROUND_COLOR;
-  const ft = key * 1000;
-  let i = 0;
-  while (i < ALT_STOPS.length - 2 && ft > ALT_STOPS[i + 1][0]) i++;
-  const [f0, c0] = ALT_STOPS[i], [f1, c1] = ALT_STOPS[i + 1];
-  const f = Math.max(0, Math.min(1, (ft - f0) / (f1 - f0)));
-  return `rgb(${c0.map((c, j) => Math.round(c + (c1[j] - c) * f)).join(",")})`;
-}
 // Points are [lat, lon, altitude ft, on ground]. An unknown altitude (paths recorded before
 // altitude was) takes the nearest known one, or cruise if none is known.
 function fillAlt(pts) {
@@ -144,16 +129,47 @@ function fillAlt(pts) {
   for (const p of pts) { if (p[2] == null) p[2] = p[3] ? 0 : known ?? 38000; else known = p[2]; }
   return pts;
 }
-const ALT_SCALE = { key: altKey, color: altColor };
 
-// The logbook's colours: light blue at the lowest point of a flight through to orange at its highest.
+// Flight paths are all coloured as the logbook colours a flight: light blue at the lowest point
+// through to orange at the highest. A line is drawn as runs of one colour (one of LOG_STEPS steps),
+// each run sharing its end point with the next so it stays joined.
 const LOG_STEPS = 40;
 const logColor = (frac) => `hsl(${Math.round(200 - frac * 160)}, 90%, 60%)`;
 
-// A line coloured by altitude. `scale` turns a point's altitude into a colour step (key) and a step
-// into a colour: ALT_SCALE by default, the fixed one above.
+// The colour scale of one line in flight: its lowest and highest points aren't all known yet, so
+// it widens as the line takes in new ones (take), up to a cruise altitude when one is known.
+// Rounded (100 ft at the bottom, 1,000 ft at the top) so a climb doesn't redo the line on every
+// point. take() and setCruise() return true when the colours change: the line is then drawn again.
+function logScale() {
+  return {
+    floor: 0, top: 0, lo: Infinity, hi: -Infinity, cruise: 0,
+    key(alt) {
+      const frac = ((alt ?? this.floor) - this.floor) / Math.max(1, this.top - this.floor);
+      return Math.round(Math.max(0, Math.min(1, frac)) * LOG_STEPS);
+    },
+    color: (key) => logColor(key / LOG_STEPS),
+    reset() { this.lo = Infinity; this.hi = -Infinity; },
+    take(pts) {
+      for (const p of pts) if (p[2] != null) { if (p[2] < this.lo) this.lo = p[2]; if (p[2] > this.hi) this.hi = p[2]; }
+      return this._fit();
+    },
+    setCruise(ft) { this.cruise = ft || 0; return this._fit(); },
+    _fit() {
+      if (this.lo === Infinity) return false;
+      const floor = Math.floor(this.lo / 100) * 100;
+      const top = Math.max(Math.ceil(this.hi / 1000) * 1000, this.cruise, floor);
+      if (floor === this.floor && top === this.top) return false;
+      this.floor = floor;
+      this.top = top;
+      return true;
+    },
+  };
+}
+
+// A line coloured by altitude. `scale` (a logScale) turns a point's altitude into a colour step
+// (key) and a step into a colour.
 class AltLine {
-  constructor(parent, style, scale = ALT_SCALE) {
+  constructor(parent, style, scale) {
     this.parent = parent; this.style = style; this.scale = scale; this.lines = []; this.keys = []; this.n = 0;
   }
   _line(i, key) {
@@ -209,18 +225,9 @@ const PLANE_SVG = `<svg class="plane" viewBox="0 0 24 24" width="40" height="40"
   stroke-linejoin="round" d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>`;
 const planeIcon = L.divIcon({ className: "", html: PLANE_SVG, iconSize: [40, 40], iconAnchor: [20, 20] });
 let planeMarker = null;
-// Your line is coloured as the logbook colours a flight: light blue at its lowest point through to
-// orange at its highest. While you fly, the highest point isn't known yet: it's your plan's cruise
-// altitude (when the plan starts where you departed) or the highest you've been, whichever is
-// higher. When either changes, the whole line is coloured again.
-const trailScale = {
-  floor: 0, top: 0,
-  key(alt) {
-    const frac = ((alt ?? this.floor) - this.floor) / Math.max(1, this.top - this.floor);
-    return Math.round(Math.max(0, Math.min(1, frac)) * LOG_STEPS);
-  },
-  color: (key) => logColor(key / LOG_STEPS),
-};
+// Your line's colours go up to your plan's cruise altitude (when the plan starts where you
+// departed) or the highest you've been, whichever is higher.
+const trailScale = logScale();
 const trail = new AltLine(map, { weight: 3, opacity: 1, interactive: false }, trailScale);
 let trailPts = [];  // [lat, lon, alt_ft, on ground, t]; longitudes kept continuous over the date line
 let ownShift = 0;  // 360° multiple the plane and its line are drawn shifted by, to sit near the view
@@ -387,18 +394,11 @@ function planTop() {
   if (!o || o.lat == null || !start || distNm({ lat: start[0], lon: start[1] }, o) > 10) return 0;
   return Math.max(currentPlan.initial_alt_ft || 0, ...(currentPlan.fixes || []).map((f) => f.alt_ft || 0));
 }
-// Fit the line's colours to its lowest and highest points; true if they changed. Rounded (100 ft
-// at the bottom, 1,000 ft at the top while climbing) so they aren't redone on every point.
+// Fit the line's colours to its lowest and highest points; true if they changed.
 function rescaleTrail() {
-  let lo = Infinity, hi = -Infinity;
-  for (const p of trailPts) if (p[2] != null) { if (p[2] < lo) lo = p[2]; if (p[2] > hi) hi = p[2]; }
-  if (lo === Infinity) return false;
-  const floor = Math.floor(lo / 100) * 100;
-  const top = Math.max(Math.ceil(hi / 1000) * 1000, planTop());
-  if (floor === trailScale.floor && top === trailScale.top) return false;
-  trailScale.floor = floor;
-  trailScale.top = top;
-  return true;
+  trailScale.reset();  // the line can lose points (a new flight), so look at all of them
+  trailScale.cruise = planTop();
+  return trailScale.take(trailPts);
 }
 function drawTrail(rescale = true) {
   if (rescale) rescaleTrail();
@@ -1288,9 +1288,10 @@ function renderLegend() {
   if (map.hasLayer(metarLayer)) {
     parts.push(`<div class="cats">${Object.entries(FLT_CAT).map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join("")}</div>`);
   }
-  if (trafficSel?.fixedLine) {
-    const stops = [-1, 0, 5, 10, 18, 25, 32, 38].map((k) => altColor(k));
-    parts.push(`<div class="altkey"><span>GND</span><b style="background:linear-gradient(90deg,${GROUND_COLOR} 0 12%,${stops.slice(1).map((c, i) => `${c} ${12 + (i * 88) / 6}%`).join(",")})"></b><span>FL380</span></div>`);
+  if (trafficSel?.fixedLine) {  // the selected aircraft's colours, from its lowest point to its highest
+    const { floor, top } = trafficSel.scale;
+    const stops = Array.from({ length: 9 }, (_, i) => logColor(i / 8)).join(",");
+    parts.push(`<div class="altkey"><span>${altText(floor)}</span><b style="background:linear-gradient(90deg,${stops})"></b><span>${altText(top)}</span></div>`);
   }
   $("wx-legend").innerHTML = parts.join("");
   $("wx-legend").classList.toggle("hidden", !parts.length);
@@ -1299,9 +1300,9 @@ function renderLegend() {
 // ----------------------------------------------------------------- traffic
 // Two independent layers: aircraft in the sim (AI, multiplayer, SayIntentions / Skynet), sent
 // with each live snapshot, and VATSIM pilots, fetched from VATSIM's feed while the layer is on.
-function trafficAlt(a) {
-  if (a.on_ground) return "GND";
-  return a.alt_ft >= 18000 ? `FL${String(Math.round(a.alt_ft / 100)).padStart(3, "0")}` : `${fmtInt(Math.round(a.alt_ft / 100) * 100)} ft`;
+function trafficAlt(a) { return a.on_ground ? "GND" : altText(a.alt_ft); }
+function altText(ft) {
+  return ft >= 18000 ? `FL${String(Math.round(ft / 100)).padStart(3, "0")}` : `${fmtInt(Math.round(ft / 100) * 100)} ft`;
 }
 function speedLine(a, extra = []) {
   return [
@@ -1563,10 +1564,15 @@ async function drawSelectedRoute(a) {
   sel.estLine = L.polyline([], { ...line, color: "#94a3b8", weight: 2.5, opacity: 0.45, dashArray: "2 5" }).addTo(selRouteLayer);
   // The recorded path (long, set here) and its newest end (short, moved on every frame), both
   // coloured by altitude.
-  const flown = { pane: "selroute", interactive: false, weight: 3, opacity: 0.95 };
-  sel.fixedLine = new AltLine(selRouteLayer, flown);
+  // Coloured as the logbook colours a flight, from its lowest point to its highest (or the cruise
+  // altitude in its VATSIM flight plan, if that's higher).
+  const flown = { pane: "selroute", interactive: false, weight: 3, opacity: 1 };
+  sel.scale = logScale();
+  sel.scale.cruise = (sel.last || a).planned_alt_ft || 0;
+  sel.scale.take([...sel.fixed, [0, 0, (sel.last || a).alt_ft]]);
+  sel.fixedLine = new AltLine(selRouteLayer, flown, sel.scale);
   sel.fixedLine.set(sel.fixed);
-  sel.behindLine = new AltLine(selRouteLayer, flown);
+  sel.behindLine = new AltLine(selRouteLayer, flown, sel.scale);
   sel.aheadLine = arr ? L.polyline([], { ...line, color: "#cbd5e1", weight: 2, opacity: 0.6, dashArray: "6 6" }).addTo(selRouteLayer) : null;
   sel.depMarker = dep ? apMarker(dep) : null;
   sel.arrMarker = arr ? apMarker(arr) : null;
@@ -1611,6 +1617,11 @@ function updateSelectedRoute(a) {
   const here = [a.lat, a.lon, a.alt_ft, !!a.on_ground];
   const fixedEnd = sel.fixed.length ? [sel.fixed[sel.fixed.length - 1]] : [];
   const tail = unwrapBack([...fixedEnd, ...recentPath(a, sel.fixedT), here]);
+  // A new lowest or highest point (or flight plan altitude) changes the colours of the whole path.
+  if (sel.scale.take([here]) | sel.scale.setCruise(a.planned_alt_ft)) {
+    sel.fixedLine.set(sel.fixed);
+    renderLegend();
+  }
   sel.behindLine.set(tail.length > 1 ? tail : []);
   const first = sel.fixed.length ? sel.fixed[0] : tail[0];
   const start = { lat: first[0], lon: first[1] };

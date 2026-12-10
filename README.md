@@ -79,9 +79,9 @@ Click any aircraft, in either traffic overlay, to see its card and its flight pa
 under your own flight card, in the same style: callsign and type, departure and arrival, how far
 it has flown and has to go (with the time to go at its present speed), a progress line, and its
 altitude, speed and vertical speed. Close it with its Close button. A solid line shows where it
-has flown, taxi turns included, coloured by altitude: green on the ground, then cyan after
-takeoff through blue and indigo to purple at cruise (FL380 and up). A key shows in the corner
-while a path is shown. If FSTrack first saw it in the air, a faint grey dotted line estimates the
+has flown, taxi turns included, coloured as the logbook colours a flight: light blue at its lowest
+point through to orange at its highest (or at the cruise altitude in a VATSIM pilot's flight plan,
+if that's higher). A key in the corner shows the altitudes the colours run between. If FSTrack first saw it in the air, a faint grey dotted line estimates the
 part before that, from its departure airport curving into the real path. A dashed grey line leads
 on to its arrival airport, when it has one, until it has landed there. Click anywhere else on the
 map and the card and lines go away. Departure and arrival come from the pilot's VATSIM flight plan, or for

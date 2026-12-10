@@ -58,7 +58,7 @@ def test_pilots_in_view_without_vatsim_ids(clock):
     asa, cessna = res["pilots"]
     assert asa == {"id": "vatsim-ASA1", "callsign": "ASA1", "name": "Real Name KSEA", "lat": 47.4, "lon": -122.3, "alt_ft": 35000,
                    "heading": 10, "ground_speed_kt": 250, "on_ground": False, "squawk": "4521", "type": "B738",
-                   "departure": "KSEA", "arrival": "KPDX", "rules": "IFR", "reported": 1796680750.0, "prev": None}
+                   "departure": "KSEA", "arrival": "KPDX", "rules": "IFR", "planned_alt_ft": None, "reported": 1796680750.0, "prev": None}
     assert res["now"] == clock[0]
     assert cessna["on_ground"] and cessna["rules"] == "VFR"
     assert "1234567" not in json.dumps(res)  # names as on VATSIM, but never the VATSIM ID
@@ -162,3 +162,16 @@ def test_get_feed_sends_if_modified_since_and_understands_304(monkeypatch):
     assert vatsim_mod._get_feed("https://example.invalid", "Tue, 08 Dec 2026 22:01:08 GMT") == (
         None, "Tue, 08 Dec 2026 22:01:08 GMT")
     assert seen["If-modified-since"] == "Tue, 08 Dec 2026 22:01:08 GMT"
+
+
+def test_planned_cruise_altitude():
+    from fstrack.vatsim import _planned_alt
+    assert _planned_alt("35000") == 35000
+    assert _planned_alt("FL350") == 35000
+    assert _planned_alt("F350") == 35000
+    assert _planned_alt("350") == 35000
+    assert _planned_alt("A045") == 4500
+    assert _planned_alt("4500") == 4500
+    assert _planned_alt("VFR") is None
+    assert _planned_alt("") is None
+    assert _planned_alt(None) is None

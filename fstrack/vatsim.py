@@ -11,6 +11,7 @@ from __future__ import annotations
 import gzip
 import json
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -108,6 +109,17 @@ def _epoch(stamp) -> float | None:
         return None
 
 
+def _planned_alt(text) -> int | None:
+    """A flight plan's cruise altitude in feet: "35000", "FL350", "F350" or "A045" (hundreds of
+    feet), or None for anything else ("VFR", empty)."""
+    m = re.fullmatch(r"(FL|F|A)?(\d{2,5})", str(text or "").strip().upper())
+    if not m:
+        return None
+    n = int(m.group(2))
+    ft = n * 100 if m.group(1) or n < 1000 else n
+    return ft if 0 < ft <= 60000 else None
+
+
 def _pilot(p: dict) -> dict | None:
     try:
         lat, lon = float(p["latitude"]), float(p["longitude"])
@@ -130,6 +142,7 @@ def _pilot(p: dict) -> dict | None:
         "departure": fp.get("departure") or "",
         "arrival": fp.get("arrival") or "",
         "rules": {"I": "IFR", "V": "VFR"}.get(fp.get("flight_rules") or "", ""),
+        "planned_alt_ft": _planned_alt(fp.get("altitude")),
         # When this position was reported: the map moves each pilot on from here between feeds.
         "reported": _epoch(p.get("last_updated")),
     }
