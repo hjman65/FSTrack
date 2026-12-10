@@ -144,11 +144,21 @@ function fillAlt(pts) {
   for (const p of pts) { if (p[2] == null) p[2] = p[3] ? 0 : known ?? 38000; else known = p[2]; }
   return pts;
 }
+const ALT_SCALE = { key: altKey, color: altColor };
+
+// The logbook's colours: light blue at the lowest point of a flight through to orange at its highest.
+const LOG_STEPS = 40;
+const logColor = (frac) => `hsl(${Math.round(200 - frac * 160)}, 90%, 60%)`;
+
+// A line coloured by altitude. `scale` turns a point's altitude into a colour step (key) and a step
+// into a colour: ALT_SCALE by default, the fixed one above.
 class AltLine {
-  constructor(parent, style) { this.parent = parent; this.style = style; this.lines = []; this.keys = []; this.n = 0; }
+  constructor(parent, style, scale = ALT_SCALE) {
+    this.parent = parent; this.style = style; this.scale = scale; this.lines = []; this.keys = []; this.n = 0;
+  }
   _line(i, key) {
-    if (!this.lines[i]) this.lines[i] = L.polyline([], { ...this.style, color: altColor(key) });
-    else if (this.keys[i] !== key) this.lines[i].setStyle({ color: altColor(key) });
+    if (!this.lines[i]) this.lines[i] = L.polyline([], { ...this.style, color: this.scale.color(key) });
+    else if (this.keys[i] !== key) this.lines[i].setStyle({ color: this.scale.color(key) });
     this.keys[i] = key;
     if (!this.parent.hasLayer(this.lines[i])) this.parent.addLayer(this.lines[i]);
     return this.lines[i];
@@ -158,7 +168,7 @@ class AltLine {
     fillAlt(pts);
     const runs = [];
     for (let i = 0; i < pts.length - 1; i++) {
-      const key = altKey(pts[i][2], pts[i][3]);
+      const key = this.scale.key(pts[i][2], pts[i][3]);
       const run = runs[runs.length - 1];
       if (run && run.key === key) run.pts.push([pts[i + 1][0], pts[i + 1][1]]);
       else runs.push({ key, pts: [[pts[i][0], pts[i][1]], [pts[i + 1][0], pts[i + 1][1]]] });
@@ -172,7 +182,7 @@ class AltLine {
   // the line stays attached to it (points are only added to the line itself every few metres).
   head(ll) {
     if (!ll || !this.last) { if (this._head) this.parent.removeLayer(this._head); return; }
-    const color = altColor(altKey(this.last[2], this.last[3]));
+    const color = this.scale.color(this.scale.key(this.last[2], this.last[3]));
     if (!this._head) this._head = L.polyline([], { ...this.style, color });
     else if (this._headColor !== color) this._head.setStyle({ color });
     this._headColor = color;
@@ -185,7 +195,7 @@ class AltLine {
     const prev = this.last;
     this.last = p;
     if (!prev) return;
-    const key = altKey(prev[2], prev[3]);
+    const key = this.scale.key(prev[2], prev[3]);
     if (this.n && this.keys[this.n - 1] === key) this.lines[this.n - 1].addLatLng([p[0], p[1]]);
     else this._line(this.n++, key).setLatLngs([[prev[0], prev[1]], [p[0], p[1]]]);
   }
@@ -193,13 +203,25 @@ class AltLine {
 
 // Your aircraft: white with a blue halo and a size up, so it stands out from traffic (all white,
 // sim and VATSIM alike) and from the blue route and trail. Its own pane keeps it on top of
-// everything on the map, traffic included; only a popup you open goes over it.
+// everything on the map, traffic included.
 map.createPane("ownship").style.zIndex = 690;
 const PLANE_SVG = `<svg class="plane" viewBox="0 0 24 24" width="40" height="40"><path fill="#ffffff" stroke="#0369a1" stroke-width="1"
   stroke-linejoin="round" d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>`;
 const planeIcon = L.divIcon({ className: "", html: PLANE_SVG, iconSize: [40, 40], iconAnchor: [20, 20] });
 let planeMarker = null;
-const trail = new AltLine(map, { weight: 3, opacity: 0.85, interactive: false });
+// Your line is coloured as the logbook colours a flight: light blue at its lowest point through to
+// orange at its highest. While you fly, the highest point isn't known yet: it's your plan's cruise
+// altitude (when the plan starts where you departed) or the highest you've been, whichever is
+// higher. When either changes, the whole line is coloured again.
+const trailScale = {
+  floor: 0, top: 0,
+  key(alt) {
+    const frac = ((alt ?? this.floor) - this.floor) / Math.max(1, this.top - this.floor);
+    return Math.round(Math.max(0, Math.min(1, frac)) * LOG_STEPS);
+  },
+  color: (key) => logColor(key / LOG_STEPS),
+};
+const trail = new AltLine(map, { weight: 3, opacity: 1, interactive: false }, trailScale);
 let trailPts = [];  // [lat, lon, alt_ft, on ground, t]; longitudes kept continuous over the date line
 let ownShift = 0;  // 360° multiple the plane and its line are drawn shifted by, to sit near the view
 let trailFix = null;  // the last position from the sim: { lat, lon, t, gs }
@@ -219,6 +241,7 @@ function setView(v) {
   document.body.dataset.view = v;  // lets the phone layout hide map buttons behind panels
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === v));
   for (const id of ["live", "plan", "logbook", "settings"]) $(id).classList.toggle("hidden", v !== id);
+  if (v !== "live") closeTrafficCard();  // its card is on the live view
   logLayer.clearLayers();
   $("detail").classList.add("hidden");
   // The loaded plan's route shows everywhere except the logbook, which draws each flight's own plan.
@@ -321,7 +344,7 @@ const shiftNear = (lon, ref) => 360 * Math.round((ref - lon) / 360);
 const shiftPts = (pts, s) => (s ? pts.map((p) => [p[0], p[1] + s, ...p.slice(2)]) : pts);
 function placeOwn(lat, lon) {
   const s = shiftNear(lon, map.getCenter().lng);
-  if (s !== ownShift) { ownShift = s; trail.set(shiftPts(trailPts, s)); }
+  if (s !== ownShift) { ownShift = s; drawTrail(); }
   const ll = [lat, lon + s];
   if (!planeMarker) planeMarker = L.marker(ll, { icon: planeIcon, interactive: false, pane: "ownship" }).addTo(map);
   else planeMarker.setLatLng(ll);
@@ -355,7 +378,31 @@ function commitOwn(pt) {
   const last = trailPts[trailPts.length - 1];
   if (pt === last || (last && !keepPoint(last, pt))) return;
   trailPts.push(pt);
-  trail.add(shiftPts([pt], ownShift)[0]);
+  if (rescaleTrail()) drawTrail(false);
+  else trail.add(shiftPts([pt], ownShift)[0]);
+}
+// The cruise altitude of the loaded plan, if it starts where your line does (within 10 nm).
+function planTop() {
+  const o = currentPlan?.origin, start = trailPts[0];
+  if (!o || o.lat == null || !start || distNm({ lat: start[0], lon: start[1] }, o) > 10) return 0;
+  return Math.max(currentPlan.initial_alt_ft || 0, ...(currentPlan.fixes || []).map((f) => f.alt_ft || 0));
+}
+// Fit the line's colours to its lowest and highest points; true if they changed. Rounded (100 ft
+// at the bottom, 1,000 ft at the top while climbing) so they aren't redone on every point.
+function rescaleTrail() {
+  let lo = Infinity, hi = -Infinity;
+  for (const p of trailPts) if (p[2] != null) { if (p[2] < lo) lo = p[2]; if (p[2] > hi) hi = p[2]; }
+  if (lo === Infinity) return false;
+  const floor = Math.floor(lo / 100) * 100;
+  const top = Math.max(Math.ceil(hi / 1000) * 1000, planTop());
+  if (floor === trailScale.floor && top === trailScale.top) return false;
+  trailScale.floor = floor;
+  trailScale.top = top;
+  return true;
+}
+function drawTrail(rescale = true) {
+  if (rescale) rescaleTrail();
+  trail.set(shiftPts(trailPts, ownShift));
 }
 function keepPoint(last, p) {
   const d = L.latLng(last[0], last[1]).distanceTo([p[0], p[1]]);
@@ -437,7 +484,7 @@ function updatePlane(t, f) {
       snap = true;
       trailPts = [pt];
       trailLanded = false;
-      trail.set(shiftPts(trailPts, ownShift));
+      drawTrail();
     } else if (f.flight_id && f.flight_id === trailFlightId && trailGap) resync = true;
   }
   trailFix = fix;
@@ -452,7 +499,7 @@ function updatePlane(t, f) {
         const since = Math.min(f.block_off || Infinity, f.takeoff || Infinity, t.timestamp) - 1;
         trailPts = trailPts.filter((p) => p[4] >= since);
         trailLanded = false;
-        trail.set(shiftPts(trailPts, ownShift));
+        drawTrail();
       }
       resync = true;
     }
@@ -480,7 +527,7 @@ function loadTrail(id) {
     const firstT = d.track[0][0];
     const before = trailPts.filter((p) => p[4] < firstT - 0.5), after = trailPts.filter((p) => p[4] > lastT);
     trailPts = unwrapBack(before.concat(logged, after));
-    trail.set(shiftPts(trailPts, ownShift));
+    drawTrail();
   }).catch(() => { if (n === trailLoads) setTimeout(() => trailFlightId === id && loadTrail(id), 5000); });
 }
 
@@ -567,7 +614,7 @@ async function showFlight(id) {
     const minAlt = Math.min(...f.track.map((p) => p[3]));
     for (let i = 1; i < f.track.length; i++) {
       const frac = (f.track[i][3] - minAlt) / Math.max(1, maxAlt - minAlt);
-      L.polyline([pts[i - 1], pts[i]], { color: `hsl(${200 - frac * 160}, 90%, 60%)`, weight: 3 }).addTo(logLayer);
+      L.polyline([pts[i - 1], pts[i]], { color: logColor(frac), weight: 3 }).addTo(logLayer);
     }
     L.circleMarker(pts[0], { radius: 6, color: "#4ade80", fillOpacity: 1 }).bindTooltip(esc(f.dep_ident || "Start")).addTo(logLayer);
     L.circleMarker(pts[pts.length - 1], { radius: 6, color: "#f87171", fillOpacity: 1 }).bindTooltip(esc(f.arr_ident || "End")).addTo(logLayer);
@@ -826,11 +873,17 @@ function drawRouteCopy(fixes, pts, layer, labels) {
 async function loadPlan(id) {
   loadedPlanId = id;
   planLayer.clearLayers();
-  if (!id) { currentPlan = null; if (view === "plan") renderPlanView(false); return; }
+  if (!id) {
+    currentPlan = null;
+    if (rescaleTrail()) drawTrail(false);
+    if (view === "plan") renderPlanView(false);
+    return;
+  }
   const r = await fetch("api/plan");
   if (!r.ok || loadedPlanId !== id) return;
   currentPlan = await r.json();
   drawRoute(currentPlan.fixes, planLayer, { labels: true });
+  if (rescaleTrail()) drawTrail(false);  // your line's colours go up to the plan's cruise altitude
   preloadDiagrams(currentPlan.origin?.icao, currentPlan.destination?.icao, currentPlan.alternate?.icao);
   if (view === "plan") renderPlanView(true);
 }
@@ -1235,7 +1288,7 @@ function renderLegend() {
   if (map.hasLayer(metarLayer)) {
     parts.push(`<div class="cats">${Object.entries(FLT_CAT).map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join("")}</div>`);
   }
-  if (trafficPopup?.fixedLine) {
+  if (trafficSel?.fixedLine) {
     const stops = [-1, 0, 5, 10, 18, 25, 32, 38].map((k) => altColor(k));
     parts.push(`<div class="altkey"><span>GND</span><b style="background:linear-gradient(90deg,${GROUND_COLOR} 0 12%,${stops.slice(1).map((c, i) => `${c} ${12 + (i * 88) / 6}%`).join(",")})"></b><span>FL380</span></div>`);
   }
@@ -1258,31 +1311,43 @@ function speedLine(a, extra = []) {
     ...extra,
   ].filter(Boolean).join(" · ");
 }
-function simTrafficDetails(a) {
-  return [
-    `<b>${esc(a.callsign || a.atc_id || "Unknown")}</b>`,
-    [a.type, a.atc_id !== a.callsign ? a.atc_id : ""].filter(Boolean).map(esc).join(" · "),
-    a.title ? `<span class="muted">${esc(a.title)}</span>` : "",
-    a.departure || a.arrival ? `${esc(a.departure || "????")} → ${esc(a.arrival || "????")}` : "",
-    speedLine(a),
-  ].filter(Boolean).join("<br>");
-}
-function vatsimDetails(a) {
-  const route = a.departure || a.arrival ? `${esc(a.departure || "????")} → ${esc(a.arrival || "????")}` : "No flight plan";
-  return [
-    `<b>${esc(a.callsign)}</b> <span class="muted">VATSIM</span>`,
-    a.name ? esc(a.name) : "",
-    [esc(a.type), route, esc(a.rules)].filter(Boolean).join(" · "),
-    speedLine(a, [a.squawk ? `squawk ${esc(a.squawk)}` : ""]),
-  ].filter(Boolean).join("<br>");
+// The card of the aircraft you clicked, under your flight card. `sel` is the selection, which
+// knows its departure and arrival airports' positions once its route has been drawn.
+function putText(id, text) { const el = $(id); if (el.textContent !== text) el.textContent = text; }
+function fillTrafficCard(a, sel) {
+  const vatsim = sel.kind === "vatsim";
+  putText("tc-src", vatsim ? "VATSIM" : "Sim traffic");
+  $("tc-src").className = `phase ${vatsim ? "vatsim" : "simtraffic"}`;
+  putText("tc-callsign", (vatsim ? a.callsign : a.callsign || a.atc_id) || "Unknown");
+  putText("tc-type", a.type || "");
+  putText("tc-sub", (vatsim
+    ? [a.name, a.rules, a.squawk ? `Squawk ${a.squawk}` : ""]
+    : [a.title, a.atc_id && a.atc_id !== a.callsign ? a.atc_id : ""]).filter(Boolean).join(" · "));
+  const code = (id, ident) => { putText(id, ident || "····"); $(id).classList.toggle("unknown", !ident); };
+  code("tc-dep", a.departure);
+  code("tc-arr", a.arrival);
+  // Distances along the great circle from its departure and to its arrival airport.
+  const flown = sel.dep ? distNm(sel.dep, a) : null, toGo = sel.arr ? distNm(a, sel.arr) : null;
+  const gs = a.on_ground ? 0 : a.ground_speed_kt || 0;
+  putText("tc-dep-n", flown != null ? `${fmtInt(flown)} nm flown` : !a.departure && !a.arrival && vatsim ? "No flight plan" : "");
+  putText("tc-arr-n", toGo != null ? `${fmtInt(toGo)} nm to go${gs >= 50 && toGo >= 1 ? ` · ${fmtMins((toGo / gs) * 60)}` : ""}` : "");
+  const frac = flown != null && toGo != null ? flown / Math.max(1e-6, flown + toGo) : null;
+  $("tc-track").classList.toggle("hidden", frac == null);
+  if (frac != null) {
+    const pct = `${(frac * 100).toFixed(1)}%`;
+    $("tc-fill").style.width = pct;
+    $("tc-plane").style.left = pct;
+  }
+  putText("tc-alt", trafficAlt(a));
+  putText("tc-gs", a.ground_speed_kt != null ? `${fmtInt(a.ground_speed_kt)} kt` : "—");
+  putText("tc-vs", a.vs_fpm != null && !a.on_ground ? `${a.vs_fpm > 0 ? "+" : ""}${fmtInt(Math.round(a.vs_fpm / 10) * 10)}` : "—");
 }
 
 // All traffic is drawn on one canvas: a thousand VATSIM pilots as separate map markers (each
 // with a label) meant thousands of page elements to move on every zoom, which made the map
 // stutter. The canvas ignores the mouse, so it never blocks clicks or hovers on layers under
 // it; clicks are matched to the nearest aircraft instead.
-// Above everything else on the map (labels, diagrams, weather, ATC), below your own aircraft and
-// below popups, so a popup you open can be read.
+// Above everything else on the map (labels, diagrams, weather, ATC), below your own aircraft.
 map.createPane("traffic").style.zIndex = 680;
 map.getPane("traffic").style.pointerEvents = "none";
 const PLANE_PATH = new Path2D("M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z");
@@ -1351,24 +1416,28 @@ const TrafficCanvas = L.Canvas.extend({
 });
 const trafficCanvas = new TrafficCanvas({ pane: "traffic", padding: 0.2 }).addTo(map);
 trafficCanvas.getPane().firstChild?.style.setProperty("pointer-events", "none");
-// The aircraft whose popup is open: { id, details, color, popup, ... }. Its route is drawn on
-// the map until the popup closes (clicking elsewhere on the map closes it).
-let trafficPopup = null;
+// The aircraft you clicked: { id, kind, color, ... }. Its card shows under your flight card and its
+// route is drawn on the map until you close the card, click an empty part of the map, or leave
+// the live view (the card lives there). The map isn't moved: you can look and zoom anywhere
+// while an aircraft is selected.
+let trafficSel = null;
 map.on("click", (e) => {
-  const h = trafficCanvas.nearest(e.layerPoint);
-  if (!h) return;
-  const popup = L.popup({ offset: [0, -8] }).setLatLng([h.a.lat, h.a.lon]).setContent(h.style.details(h.a));
-  trafficPopup = { id: h.a.id, details: h.style.details, color: h.style.color, popup };
-  popup.openOn(map);
-  // Pan to show the popup when it opens, but never again: its contents change many times a
-  // second as the aircraft moves, and each change would pull the map back to it, so you
-  // couldn't look or zoom anywhere else while an aircraft is selected.
-  popup.options.autoPan = false;
+  const h = view === "live" ? trafficCanvas.nearest(e.layerPoint) : null;
+  if (!h) { closeTrafficCard(); return; }
+  trafficSel = { id: h.a.id, kind: h.style.kind, color: h.style.color };
+  fillTrafficCard(h.a, trafficSel);
+  $("trafficcard").classList.remove("hidden");
+  $("trafficcard").scrollTop = 0;
   drawSelectedRoute(h.a);
 });
-map.on("popupclose", (e) => {
-  if (trafficPopup && e.popup === trafficPopup.popup) { trafficPopup = null; selRouteLayer.clearLayers(); renderLegend(); }
-});
+function closeTrafficCard() {
+  if (!trafficSel) return;
+  trafficSel = null;
+  selRouteLayer.clearLayers();
+  $("trafficcard").classList.add("hidden");
+  renderLegend();
+}
+$("tc-close").addEventListener("click", closeTrafficCard);
 
 // ------------------------------------------------- selected aircraft's route
 // Behind it (solid, coloured by altitude): where it has actually flown, recorded by the server
@@ -1460,7 +1529,7 @@ function recentPath(a, fromT) {
 }
 
 async function drawSelectedRoute(a) {
-  const sel = trafficPopup;
+  const sel = trafficSel;
   if (sel.building) return;
   sel.building = true;
   sel.builtAt = Date.now();
@@ -1468,7 +1537,7 @@ async function drawSelectedRoute(a) {
     .then((r) => (r.ok ? r.json() : { points: [] })).then((d) => d.points).catch(() => []);
   const [dep, arr, points] = await Promise.all([airportPos(a.departure), airportPos(a.arrival), trail]);
   sel.building = false;
-  if (trafficPopup !== sel) return;  // closed, or another aircraft picked, while we waited
+  if (trafficSel !== sel) return;  // closed, or another aircraft picked, while we waited
   // VATSIM pilots are drawn a little in the past: leave out the trail they haven't reached yet.
   const at = sel.last?.shownAt ?? a.shownAt;
   const reached = points.filter((t) => at == null || t[2] <= at);
@@ -1535,7 +1604,7 @@ function estimatedPath(dep, start, dir) {
 }
 
 function updateSelectedRoute(a) {
-  const sel = trafficPopup;
+  const sel = trafficSel;
   if (!sel) return;
   sel.last = a;
   if (!sel.behindLine) return;
@@ -1571,24 +1640,22 @@ map.on("mousemove", (e) => {
 });
 
 // Same interface for both traffic layers; `layer` is the (empty) layer the layers menu toggles.
-function trafficRenderer(name, layer, color, labelColor, details) {
+function trafficRenderer(kind, layer, color, labelColor) {
   return {
     clear() {
-      trafficCanvas.setData(name, null);
-      if (trafficPopup?.details === details) map.closePopup(trafficPopup.popup);  // its route goes too
+      trafficCanvas.setData(kind, null);
+      if (trafficSel?.kind === kind) closeTrafficCard();  // its route goes too
     },
     render(list) {
       if (!map.hasLayer(layer)) return;
-      trafficCanvas.setData(name, list || [], { color, labelColor, details });
-      if (trafficPopup && trafficPopup.details === details) {  // keep an open popup and its route up to date
-        const a = (list || []).find((x) => x.id === trafficPopup.id);
-        const pop = trafficPopup.popup;
-        if (a && map.hasLayer(pop)) {
-          pop.setLatLng([a.lat, a.lon]);
-          const html = details(a);
-          if (html !== pop.getContent()) pop.setContent(html);
+      trafficCanvas.setData(kind, list || [], { color, labelColor, kind });
+      if (trafficSel?.kind === kind) {  // keep its card and route up to date
+        const sel = trafficSel;
+        const a = (list || []).find((x) => x.id === sel.id);
+        if (a) {
+          fillTrafficCard(a, sel);
           updateSelectedRoute(a);
-          if (Date.now() - (trafficPopup.builtAt || 0) >= TRAIL_REFRESH_MS) drawSelectedRoute(a);
+          if (Date.now() - (sel.builtAt || 0) >= TRAIL_REFRESH_MS) drawSelectedRoute(a);
         }
       }
     },
@@ -1599,12 +1666,12 @@ const trafficLayer = L.layerGroup();
 // All traffic is white, sim and VATSIM alike: amber was hard to see against the yellow taxiway
 // signs and lines of airport diagrams, and one colour for every aircraft reads most clearly.
 const TRAFFIC_COLOR = "#f8fafc", TRAFFIC_LABEL = "#ffffff";
-const simTraffic = trafficRenderer("sim", trafficLayer, TRAFFIC_COLOR, TRAFFIC_LABEL, simTrafficDetails);
+const simTraffic = trafficRenderer("sim", trafficLayer, TRAFFIC_COLOR, TRAFFIC_LABEL);
 function renderTraffic(list) { simTraffic.render(list); }
 
 const VATSIM_ATTR = 'Traffic &amp; ATC: <a href="https://vatsim.net">VATSIM</a>';
 const vatsimLayer = L.layerGroup([], { attribution: VATSIM_ATTR });
-const vatsimTraffic = trafficRenderer("vatsim", vatsimLayer, TRAFFIC_COLOR, TRAFFIC_LABEL, vatsimDetails);
+const vatsimTraffic = trafficRenderer("vatsim", vatsimLayer, TRAFFIC_COLOR, TRAFFIC_LABEL);
 let vatsimTimer = null;
 let vatsimHave = null;  // { box, updated } of the pilots the map has, to ask only for changes
 async function refreshVatsim() {

@@ -31,6 +31,7 @@
 
     <!-- Live view -->
     <section id="live" class="view">
+      <div id="livecards" class="livecards">
       <div id="flightcard" class="card fc">
         <div class="fc-top">
           <span id="phase" class="phase idle">No flight</span>
@@ -90,6 +91,37 @@
           <div><dt>Distance</dt><dd id="f-dist">—</dd></div>
           <div><dt>Landing</dt><dd id="f-land">—</dd></div>
         </dl>
+      </div>
+
+      <!-- The aircraft you clicked on the map, under your own flight card -->
+      <div id="trafficcard" class="card fc hidden">
+        <div class="fc-top">
+          <span id="tc-src" class="phase"></span>
+          <button id="tc-close" class="chip" title="Close (or click an empty part of the map)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>Close</button>
+        </div>
+        <div class="fc-id"><span id="tc-callsign" class="callsign"></span><span id="tc-type" class="actype"></span></div>
+        <div id="tc-sub" class="fc-note"></div>
+        <div class="fc-route">
+          <div class="fc-end">
+            <div id="tc-dep" class="fc-code"></div>
+            <div id="tc-dep-n" class="fc-note"></div>
+          </div>
+          <div class="fc-end right">
+            <div id="tc-arr" class="fc-code"></div>
+            <div id="tc-arr-n" class="fc-note"></div>
+          </div>
+        </div>
+        <div id="tc-track" class="fc-track hidden" aria-hidden="true">
+          <div class="fc-rail"><i id="tc-fill"></i></div>
+          <svg id="tc-plane" class="fc-plane" viewBox="0 0 24 24"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>
+        </div>
+        <dl class="fc-stats">
+          <div><dt>Altitude</dt><dd id="tc-alt">—</dd></div>
+          <div><dt>Speed</dt><dd id="tc-gs">—</dd></div>
+          <div><dt>V/S</dt><dd id="tc-vs">—</dd></div>
+        </dl>
+      </div>
       </div>
     </section>
 

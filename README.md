@@ -75,16 +75,22 @@ adds very little delay of its own.
 
 **Flight paths**
 
-Click any aircraft, in either traffic overlay, to see its flight path. A solid line shows where it
+Click any aircraft, in either traffic overlay, to see its card and its flight path. The card shows
+under your own flight card, in the same style: callsign and type, departure and arrival, how far
+it has flown and has to go (with the time to go at its present speed), a progress line, and its
+altitude, speed and vertical speed. Close it with its Close button. A solid line shows where it
 has flown, taxi turns included, coloured by altitude: green on the ground, then cyan after
 takeoff through blue and indigo to purple at cruise (FL380 and up). A key shows in the corner
 while a path is shown. If FSTrack first saw it in the air, a faint grey dotted line estimates the
 part before that, from its departure airport curving into the real path. A dashed grey line leads
 on to its arrival airport, when it has one, until it has landed there. Click anywhere else on the
-map and the lines go away. Departure and arrival come from the pilot's VATSIM flight plan, or for
+map and the card and lines go away. Departure and arrival come from the pilot's VATSIM flight plan, or for
 MSFS's own AI traffic, from MSFS. Only the airports are drawn, not the waypoints between them.
-Your own aircraft always has its line behind it, in the same altitude colours, starting afresh
-with each new flight (as soon as it's loaded in the sim).
+Your own aircraft always has its line behind it, starting afresh with each new flight (as soon as
+it's loaded in the sim). It's coloured as the logbook colours a flight: light blue at its lowest
+point through to orange at its highest. While you fly, the highest point is your SimBrief plan's
+cruise altitude (if the plan starts where you departed) or the highest you've been, whichever is
+higher, so without a plan the line's colours shift as you climb.
 
 On the ground, lines follow the airport's taxiways and runways (from the airport diagram): where
 two recorded positions are far apart, say a rollout and a turn-off within one minute of
