@@ -191,8 +191,8 @@ class AltLine {
   }
 }
 
-// Your aircraft: white with a blue halo and a size up, so it stands out from traffic (white for
-// the sim's, green for VATSIM) and from the blue route and trail. Its own pane keeps it on top of
+// Your aircraft: white with a blue halo and a size up, so it stands out from traffic (all white,
+// sim and VATSIM alike) and from the blue route and trail. Its own pane keeps it on top of
 // everything on the map, traffic included; only a popup you open goes over it.
 map.createPane("ownship").style.zIndex = 690;
 const PLANE_SVG = `<svg class="plane" viewBox="0 0 24 24" width="40" height="40"><path fill="#ffffff" stroke="#0369a1" stroke-width="1"
@@ -1571,8 +1571,7 @@ map.on("mousemove", (e) => {
 });
 
 // Same interface for both traffic layers; `layer` is the (empty) layer the layers menu toggles.
-function trafficRenderer(layer, color, labelColor, details) {
-  const name = `traffic-${color}`;
+function trafficRenderer(name, layer, color, labelColor, details) {
   return {
     clear() {
       trafficCanvas.setData(name, null);
@@ -1597,13 +1596,15 @@ function trafficRenderer(layer, color, labelColor, details) {
 }
 
 const trafficLayer = L.layerGroup();
-// White: amber was hard to see against the yellow taxiway signs and lines of airport diagrams.
-const simTraffic = trafficRenderer(trafficLayer, "#f8fafc", "#ffffff", simTrafficDetails);
+// All traffic is white, sim and VATSIM alike: amber was hard to see against the yellow taxiway
+// signs and lines of airport diagrams, and one colour for every aircraft reads most clearly.
+const TRAFFIC_COLOR = "#f8fafc", TRAFFIC_LABEL = "#ffffff";
+const simTraffic = trafficRenderer("sim", trafficLayer, TRAFFIC_COLOR, TRAFFIC_LABEL, simTrafficDetails);
 function renderTraffic(list) { simTraffic.render(list); }
 
 const VATSIM_ATTR = 'Traffic &amp; ATC: <a href="https://vatsim.net">VATSIM</a>';
 const vatsimLayer = L.layerGroup([], { attribution: VATSIM_ATTR });
-const vatsimTraffic = trafficRenderer(vatsimLayer, "#4ade80", "#bbf7d0", vatsimDetails);
+const vatsimTraffic = trafficRenderer("vatsim", vatsimLayer, TRAFFIC_COLOR, TRAFFIC_LABEL, vatsimDetails);
 let vatsimTimer = null;
 let vatsimHave = null;  // { box, updated } of the pilots the map has, to ask only for changes
 async function refreshVatsim() {
@@ -1620,7 +1621,7 @@ async function refreshVatsim() {
     if (d.unchanged) return;
     vatsimMotion.feedArrived(d.updated, d.now, vatsimHave !== null && vatsimHave.updated !== d.updated);
     vatsimHave = { box, updated: d.updated };
-    // On VATSIM you're in the feed too: don't draw a green copy of yourself. The feed lags up to
+    // On VATSIM you're in the feed too: don't draw a second copy of yourself. The feed lags up to
     // ~30 s, so allow for the distance flown since; take only the closest match (or your callsign).
     const me = lastSnapshot?.telemetry;
     let pilots = d.pilots;

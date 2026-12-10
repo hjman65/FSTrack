@@ -47,7 +47,7 @@ There are two traffic overlays, each with its own switch in the layers menu. Tur
 both. If you fly on VATSIM, its pilots usually appear in your sim as well, so you may see them in
 both layers.
 
-The **Sim traffic** overlay (amber) is on by default. It shows the other aircraft in your sim, within about 100 nm: AI traffic,
+The **Sim traffic** overlay (white) is on by default. It shows the other aircraft in your sim, within about 100 nm: AI traffic,
 multiplayer pilots, and traffic that add-ons put into the sim, such as SayIntentions.AI traffic
 and Skynet pilots. Each aircraft is labelled with its callsign and altitude. Labels hide when you
 zoom out. Click an aircraft for its type, registration, speed and vertical speed. Positions update
@@ -60,7 +60,7 @@ once a second.
 
 FSTrack reads this traffic from your own sim, not from the internet.
 
-The **VATSIM pilots** overlay (green) is off by default. It shows everyone connected to
+The **VATSIM pilots** overlay (white) is off by default. It shows everyone connected to
 [VATSIM](https://vatsim.net) in the area you're viewing, from VATSIM's public data feed. It works
 without a sim running. Click a pilot for their name, aircraft type, departure and arrival, flight rules,
 speed and squawk. Pilots are shown with the name they use on VATSIM. VATSIM IDs are not shown.
