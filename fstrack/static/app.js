@@ -191,9 +191,10 @@ class AltLine {
   }
 }
 
-// Your aircraft: white with a blue halo and a size up, so it stands out from traffic (amber for
-// the sim's, green for VATSIM) and from the blue route and trail. Its own pane keeps it on top.
-map.createPane("ownship").style.zIndex = 640;
+// Your aircraft: white with a blue halo and a size up, so it stands out from traffic (white for
+// the sim's, green for VATSIM) and from the blue route and trail. Its own pane keeps it on top of
+// everything on the map, traffic included; only a popup you open goes over it.
+map.createPane("ownship").style.zIndex = 690;
 const PLANE_SVG = `<svg class="plane" viewBox="0 0 24 24" width="40" height="40"><path fill="#ffffff" stroke="#0369a1" stroke-width="1"
   stroke-linejoin="round" d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>`;
 const planeIcon = L.divIcon({ className: "", html: PLANE_SVG, iconSize: [40, 40], iconAnchor: [20, 20] });
@@ -1280,7 +1281,9 @@ function vatsimDetails(a) {
 // with a label) meant thousands of page elements to move on every zoom, which made the map
 // stutter. The canvas ignores the mouse, so it never blocks clicks or hovers on layers under
 // it; clicks are matched to the nearest aircraft instead.
-map.createPane("traffic").style.zIndex = 620;  // above markers, below tooltips and popups
+// Above everything else on the map (labels, diagrams, weather, ATC), below your own aircraft and
+// below popups, so a popup you open can be read.
+map.createPane("traffic").style.zIndex = 680;
 map.getPane("traffic").style.pointerEvents = "none";
 const PLANE_PATH = new Path2D("M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z");
 const MONO = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim() || "monospace";
@@ -1594,7 +1597,8 @@ function trafficRenderer(layer, color, labelColor, details) {
 }
 
 const trafficLayer = L.layerGroup();
-const simTraffic = trafficRenderer(trafficLayer, "#fbbf24", "#fde68a", simTrafficDetails);
+// White: amber was hard to see against the yellow taxiway signs and lines of airport diagrams.
+const simTraffic = trafficRenderer(trafficLayer, "#f8fafc", "#ffffff", simTrafficDetails);
 function renderTraffic(list) { simTraffic.render(list); }
 
 const VATSIM_ATTR = 'Traffic &amp; ATC: <a href="https://vatsim.net">VATSIM</a>';
