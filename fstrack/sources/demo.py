@@ -149,7 +149,9 @@ class DemoSource(SimSource):
             self.gs = 0.0
             if self.phase_t > 5:
                 self.engines = False
-            if self.phase_t > 60 and self.loop:
+            # Half a minute of real time at the gate, whatever the speed, to look at the landing
+            # on the map before the next flight starts from Seattle.
+            if self.phase_t > max(60, 30 * self.speed) and self.loop:
                 self._reset()
                 self.last = time.time()
                 return
@@ -198,6 +200,7 @@ class DemoSource(SimSource):
             engines_running=self.engines,
             fuel_kg=round(self.fuel, 1),
             aircraft="B738",
+            registration="N549AS",
             g_force=1.24 if self.phase == "rollout" and self.phase_t < 1.0 else 1.0,
             touchdown_vs_fpm=self.touchdown_latch,
         )

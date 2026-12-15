@@ -75,7 +75,13 @@ if (STANDALONE) {
     localStorage.setItem(VIEW_KEY, JSON.stringify({ lat: c.lat, lon: c.lng, zoom: map.getZoom() }));
   });
 }
-L.control.zoom({ position: "topright" }).addTo(map);
+// Bottom right: zoom, then the follow button (the one in the page, moved into a map control).
+const FollowControl = L.Control.extend({
+  options: { position: "bottomright" },
+  onAdd() { const el = $("follow"); L.DomEvent.disableClickPropagation(el); return el; },
+});
+new FollowControl().addTo(map);
+L.control.zoom({ position: "bottomright" }).addTo(map);
 // All base maps are free and need no API key. "Dark" is the standard OpenStreetMap map
 // with a colour-inverting filter (see .tiles-dark in style.css).
 const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
@@ -94,7 +100,15 @@ const baseLayers = {
 };
 const savedBase = localStorage.getItem("fstrack.base");
 (baseLayers[savedBase] || baseLayers.Dark).addTo(map);
-const layersControl = L.control.layers(baseLayers, null, { position: "topright" }).addTo(map);
+// Leaflet's layers control, always open, lives in the popover under the Layers button.
+const layersControl = L.control.layers(baseLayers, null, { collapsed: false }).addTo(map);
+$("layers-pop").appendChild(layersControl.getContainer());
+function showLayers(on) {
+  $("layers-pop").classList.toggle("hidden", !on);
+  $("layers-btn").setAttribute("aria-expanded", String(on));
+}
+$("layers-btn").addEventListener("click", () => showLayers($("layers-pop").classList.contains("hidden")));
+map.on("click dragstart", () => showLayers(false));
 map.on("baselayerchange", (e) => localStorage.setItem("fstrack.base", e.name));
 
 // Overlays remember whether they were switched on.
@@ -240,22 +254,51 @@ let follow = true;
 let firstFix = true;
 
 // ------------------------------------------------------------------ views
-let view = "live";
+// Pages (dashboard, live flight, logbook, settings) cover the map; the map views (live map,
+// flight plan, a logbook flight) show it, with the sidebar folded away behind a handle.
+const VIEWS = ["dashboard", "live", "map", "plan", "logbook", "hangar", "logflight", "settings"];
+const MAP_VIEWS = new Set(["map", "plan", "logflight"]);
+const PAGE_KEY = "fstrack.page";
+let view = null;
 const logLayer = L.layerGroup().addTo(map);
-document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+map.createPane("loglanding").style.zIndex = 685;
+map.getPane("loglanding").style.pointerEvents = "none";
+let flightFrom = "logbook";  // the page a logbook flight was opened from: its back link goes there
+document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => {
+  if (b.dataset.view === "hangar") hangarSel = null;  // the tab opens the whole hangar
+  setView(b.dataset.view);
+}));
+document.addEventListener("click", (e) => {
+  const go = e.target instanceof Element ? e.target.closest("[data-goto]") : null;
+  if (go) setView(go.dataset.goto);
+});
+function setNav(open) {
+  document.body.classList.toggle("nav-open", open);
+  $("nav-handle").setAttribute("aria-expanded", String(open));
+  $("nav-handle").setAttribute("aria-label", open ? "Close menu" : "Open menu");
+}
+$("nav-handle").addEventListener("click", () => setNav(!document.body.classList.contains("nav-open")));
+map.on("click", () => setNav(false));
 function setView(v) {
   view = v;
   document.body.dataset.view = v;  // lets the phone layout hide map buttons behind panels
-  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === v));
-  for (const id of ["live", "plan", "logbook", "settings"]) $(id).classList.toggle("hidden", v !== id);
-  if (v !== "live") closeTrafficCard();  // its card is on the live view
-  logLayer.clearLayers();
-  $("detail").classList.add("hidden");
-  // The loaded plan's route shows everywhere except the logbook, which draws each flight's own plan.
-  if (v === "logbook") map.removeLayer(planLayer); else planLayer.addTo(map);
-  if (v === "logbook") loadLogbook();
+  document.body.classList.toggle("mapview", MAP_VIEWS.has(v));
+  setNav(false);
+  const tab = v === "logflight" ? flightFrom : v;
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === tab));
+  for (const id of VIEWS) $(`v-${id}`).classList.toggle("hidden", v !== id);
+  if (v !== "map") closeTrafficCard();  // its card is on the live map
+  if (v !== "logflight") { logLayer.clearLayers(); selected = null; }
+  // The loaded plan's route shows everywhere except a logbook flight, which draws its own plan.
+  if (v === "logflight") map.removeLayer(planLayer); else planLayer.addTo(map);
+  // Nor the live flight's landing rate, which could be taken for that flight's.
+  map.getPane("landing").classList.toggle("hide-live", v === "logflight");
+  if (v === "logbook" || v === "dashboard" || v === "hangar") loadLogbook();
+  if (v === "dashboard" || v === "live") renderPages(true);
   if (v === "plan") renderPlanView(true);
   if (v === "settings") { loadSettings(); loadPhone(); }
+  if (v === "live" || v === "map") pollSI();
+  if (v !== "logflight") localStorage.setItem(PAGE_KEY, v);
 }
 
 // The flight card's tabs (flight details, instruments): the one last picked stays picked.
@@ -274,7 +317,7 @@ $("follow").addEventListener("click", () => {
   $("follow").classList.toggle("on", follow);
   if (follow && planeMarker) map.panTo(planeMarker.getLatLng());
 });
-map.on("dragstart", () => { if (view === "live" && follow) { follow = false; $("follow").classList.remove("on"); } });
+map.on("dragstart", () => { if (view === "map" && follow) { follow = false; $("follow").classList.remove("on"); } });
 
 // -------------------------------------------------------------- live data
 let lastEventSeq = null;
@@ -282,14 +325,18 @@ function connect() {
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${location.pathname.replace(/[^/]*$/, "")}ws/live`);
   ws.onmessage = (m) => render(JSON.parse(m.data));
   ws.onclose = () => {
-    setConn("off", "FSTrack offline");
+    setConn("off", "FSTrack offline", "Reconnecting…");
     setTimeout(connect, 2000);
   };
 }
 
-function setConn(cls, text) {
+// The simulator block in the sidebar, and the chip at the top of the map.
+function setConn(cls, text, sub = "") {
   $("conn").className = `pill ${cls}`;
   $("conn").querySelector("span").textContent = text;
+  $("conn-sub").textContent = sub;
+  $("mapchip").className = `mapchip ${cls}`;
+  $("mapchip-sim").textContent = cls === "on" ? sub : text;
 }
 
 function render(s) {
@@ -299,8 +346,8 @@ function render(s) {
   lastSnapshot = s;
   renderUpdate(s.update);
 
-  if (s.connected) setConn("on", s.sim);
-  else setConn("wait", `Waiting for sim (${s.searching.join(", ")})`);
+  if (s.connected) setConn("on", "Connected", s.sim);
+  else setConn("wait", "Waiting for sim", `Looking for ${s.searching.join(", ")}`);
 
   const t = s.telemetry, f = s.flight;
   $("i-alt").textContent = t ? fmtInt(t.alt_ft) : "—";
@@ -333,11 +380,15 @@ function render(s) {
   // The sim went away or is in its menus (no position): whatever comes next may be a new flight.
   if (!s.connected || !t || (Math.abs(t.lat) < 0.01 && Math.abs(t.lon) < 0.01)) trailGap = true;
   else updatePlane(t, f);
+  if (f.landing && f.landing_vs_fpm != null) lastLanding = { t: f.landing, vs: f.landing_vs_fpm, g: f.landing_g };
+  drawLanding();
   if (!t && planeMarker) {
     map.removeLayer(planeMarker); planeMarker = null;
     cancelAnimationFrame(own.raf); own.raf = 0; own.shown = null; own.queue = [];
   }
   renderTraffic(s.traffic);
+  $("live-dot").classList.toggle("hidden", f.phase === "idle");
+  renderPages();
 
   for (const e of s.events) {
     if (lastEventSeq !== null && e.seq > lastEventSeq) onEvent(e.event);
@@ -376,7 +427,7 @@ function drawOwn(pos) {
   const ll = placeOwn(pos.lat, pos.lon);
   const svg = planeMarker.getElement()?.querySelector("svg");
   if (svg) svg.style.transform = `rotate(${pos.hdg}deg)`;
-  if (view === "live" && follow && !zooming && !firstFix) {
+  if (view === "map" && follow && !zooming && !firstFix) {
     const off = map.latLngToContainerPoint(ll).subtract(map.getSize().divideBy(2));
     if (Math.abs(off.x) >= 1 || Math.abs(off.y) >= 1) map.panBy(off, { animate: false });
   }
@@ -403,6 +454,40 @@ function rescaleTrail() {
 function drawTrail(rescale = true) {
   if (rescale) rescaleTrail();
   trail.set(shiftPts(trailPts, ownShift));
+  drawLanding();
+}
+
+// The landing rate, at the spot where the aircraft touched down. The flight gives the time of the
+// touchdown; the line ([lat, lon, ft, on ground, t] points) has where that was.
+function touchdownAt(pts, t) {
+  let i = pts.length - 1;
+  if (i < 0 || pts[i][4] < t || pts[0][4] > t) return null;  // not drawn that far yet, or another flight's
+  while (i > 0 && pts[i - 1][4] >= t) i--;
+  const b = pts[i], a = pts[i - 1] || b, dt = b[4] - a[4];
+  if (dt > 30) return null;  // a gap in the line: the spot isn't known
+  const k = dt > 0 ? (t - a[4]) / dt : 1;
+  return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
+}
+map.createPane("landing").style.zIndex = 685;  // over traffic, under your aircraft
+map.getPane("landing").style.pointerEvents = "none";
+// A yellow dot with a landing plane; pointing at it (or tapping it) shows the landing rate beside it.
+const landingMark = (vs, g) => `<i class="td-dot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 22h20"/><path fill="currentColor"
+  d="M3.77 10.77 2 9l2-4.5 1.1.55c.55.28.9.84.9 1.45s.35 1.17.9 1.45L8 8.5l3-6 1.05.53a2 2 0 0 1 1.09 1.52l.72 5.4a2 2 0 0 0 1.09 1.52l4.4 2.2c.42.22.78.55 1.01.96l.6 1.03c.49.88-.06 1.98-1.06 2.1l-1.18.15c-.47.06-.95-.02-1.37-.24L4.29 11.15a2 2 0 0 1-.52-.38Z"/></svg></i>
+  <span class="td-tag">${fpmText(vs)}${g != null ? ` · ${gText(g)}` : ""}</span>`;
+const landingIcon = (vs, g) => L.divIcon({ className: "td-mark", iconSize: [0, 0], html: landingMark(vs, g) });
+// The live flight's last landing: { t, vs, g }. Stays after the flight is saved, for as long as its line does.
+let lastLanding = null;
+let landingMarker = null;
+function drawLanding() {
+  const at = lastLanding && touchdownAt(trailPts, lastLanding.t);
+  if (!at) { if (landingMarker) { map.removeLayer(landingMarker); landingMarker = null; } return; }
+  const ll = [at[0], at[1] + ownShift], key = `${lastLanding.vs} ${lastLanding.g}`;
+  if (!landingMarker) landingMarker = L.marker(ll, { icon: landingIcon(lastLanding.vs, lastLanding.g), interactive: false, pane: "landing" }).addTo(map);
+  else {
+    landingMarker.setLatLng(ll);
+    if (landingMarker._key !== key) landingMarker.setIcon(landingIcon(lastLanding.vs, lastLanding.g));
+  }
+  landingMarker._key = key;
 }
 function keepPoint(last, p) {
   const d = L.latLng(last[0], last[1]).distanceTo([p[0], p[1]]);
@@ -508,7 +593,7 @@ function updatePlane(t, f) {
   if (resync) loadTrail(f.flight_id);
   // Joins the line once the aircraft has been drawn there (every 30 m, more often in turns).
   moveOwn({ t: t.timestamp, lat: t.lat, lon, hdg: t.heading || 0, pt }, snap);
-  if (view === "live" && firstFix) {
+  if (view === "map" && firstFix) {
     map.setView(placeOwn(t.lat, lon), 11);
     firstFix = false;
   }
@@ -554,9 +639,10 @@ function ownCurve(track) {
 }
 
 let toastTimer = null;
-function onEvent(ev) {
-  const [kind, arg] = ev.split(":");
-  const msg = {
+// What an event from the tracker means, in words ("" for ones not worth showing).
+function eventText(ev) {
+  const kind = ev.split(":")[0];
+  return {
     block_off: "Block off: flight started",
     started_airborne: "Flight started (in the air)",
     takeoff: "Takeoff",
@@ -566,75 +652,181 @@ function onEvent(ev) {
     block_on: "Block on: flight saved to logbook",
     incomplete: "Flight saved as incomplete",
     discarded: "Flight discarded (never took off)",
-  }[kind];
+  }[kind] || "";
+}
+function onEvent(ev) {
+  const kind = ev.split(":")[0];
+  const msg = eventText(ev);
   if (!msg) return;
   const el = $("toast");
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.add("hidden"), 5000);
-  if (kind === "block_on" && view === "logbook") loadLogbook();
+  if (kind === "block_on" && (view === "logbook" || view === "dashboard")) loadLogbook();
 }
 
 // ---------------------------------------------------------------- logbook
 let selected = null;
+let flightsCache = [];  // the logbook's flights, newest first
+const flightStart = (f) => f.block_off || f.takeoff;
+const flightEnd = (f) => f.block_on || f.landing;
+const blockSecs = (f) => { const a = flightStart(f), b = flightEnd(f); return a && b ? Math.max(0, b - a) : 0; };
+const minus = (s) => String(s).replace("-", "−");
+const fpmText = (vs) => (vs == null ? "—" : `${minus(Math.round(vs))} fpm`);
+// Smooth / Normal / Firm / Hard by how fast the aircraft was sinking at touchdown.
+function ratingChip(f) {
+  if (f.status === "active") return `<span class="rating live">Live</span>`;
+  if (f.status === "incomplete") return `<span class="rating incomplete">Incomplete</span>`;
+  if (f.landing_vs_fpm == null) return `<span class="muted">—</span>`;
+  const [cls, text] = rateOf(f.landing_vs_fpm);
+  return `<span class="rating ${cls === "normal" ? "" : cls}">${text}</span>`;
+}
+function shortDate(ts) {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000), thisYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString(undefined, { day: "2-digit", month: "short", ...(thisYear ? {} : { year: "numeric" }) });
+}
+const hhmm = (sec) => `${Math.floor(sec / 3600)}:${pad(Math.floor((sec % 3600) / 60))}`;
+
+const LB_KEY = "fstrack.logbookPeriod";
+const LB_PAGE = 12;
+const lb = { q: "", ac: "", sim: "", days: Number(localStorage.getItem(LB_KEY) ?? 0), page: 0 };
+
 async function loadLogbook() {
-  const flights = await (await fetch("api/flights")).json();
-  const done = flights.filter((f) => f.status !== "active");
-  const hours = done.reduce((a, f) => a + Math.max(0, ((f.block_on || f.landing || 0) - (f.block_off || f.takeoff || 0))), 0) / 3600;
-  const nm = done.reduce((a, f) => a + (f.distance_nm || 0), 0);
-  $("totals").textContent = `${done.length} flights · ${hours.toFixed(1)} h · ${fmtInt(nm)} nm`;
-  $("flights").innerHTML = flights.length ? flights.map(flightRow).join("") :
-    `<p class="muted">No flights yet. Taxi out in your sim and FSTrack will start logging automatically.</p>`;
-  $("flights").querySelectorAll(".flight").forEach((el) => el.addEventListener("click", () => showFlight(+el.dataset.id)));
+  try { flightsCache = await (await fetch("api/flights")).json(); } catch { return; }
+  renderLogbook();
+  renderDashboard();
+  renderHangar();
+}
+
+function fillSelect(el, values, label, current) {
+  const html = `<option value="">${esc(label)}</option>` + values.map((v) => `<option value="${esc(v.value)}">${esc(v.text)}</option>`).join("");
+  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+  el.value = values.some((v) => v.value === current) ? current : "";
+}
+
+function renderLogbook() {
+  const all = flightsCache;
+  const done = all.filter((f) => f.status !== "active");
+  $("totals").textContent = `${done.length} flight${done.length === 1 ? "" : "s"} · ${(done.reduce((a, f) => a + blockSecs(f), 0) / 3600).toFixed(1)} hours`;
+
+  const aircraft = [...new Set(all.map((f) => f.aircraft).filter(Boolean))].sort();
+  fillSelect($("lb-ac"), aircraft.map((a) => ({ value: a, text: a })), "All aircraft", lb.ac);
+  lb.ac = $("lb-ac").value;
+  const sims = [...new Set(all.map((f) => f.sim).filter(Boolean))];
+  fillSelect($("lb-sim"), sims.map((s) => ({ value: s, text: simName(s) })), "All simulators", lb.sim);
+  lb.sim = $("lb-sim").value;
+  document.querySelectorAll("#lb-period button").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.days) === lb.days)));
+
+  const q = lb.q.trim().toLowerCase();
+  const matches = (f) => (!lb.ac || f.aircraft === lb.ac) && (!lb.sim || f.sim === lb.sim) && (!q ||
+    [f.dep_ident, f.arr_ident, f.dep_name, f.arr_name, f.aircraft, f.callsign, f.registration].some((x) => x && String(x).toLowerCase().includes(q)));
+  const since = lb.days ? Date.now() / 1000 - lb.days * 86400 : 0;
+  const shown = all.filter((f) => matches(f) && (!since || (flightStart(f) || 0) >= since));
+
+  // The period's figures
+  const fin = shown.filter((f) => f.status !== "active");
+  const rates = fin.map((f) => f.landing_vs_fpm).filter((v) => v != null);
+  const period = lb.days ? `in the last ${lb.days === 365 ? "year" : `${lb.days} days`}` : "in total";
+  $("lb-summary").innerHTML = `<span>Showing <b>${shown.length} flight${shown.length === 1 ? "" : "s"}</b> ${period}</span>
+    <span>Block <span class="mono">${hhmm(fin.reduce((a, f) => a + blockSecs(f), 0))}</span></span>
+    <span>Distance <span class="mono">${fmtInt(fin.reduce((a, f) => a + (f.distance_nm || 0), 0))} nm</span></span>
+    ${rates.length ? `<span>Avg touchdown <span class="mono">${fpmText(rates.reduce((a, v) => a + v, 0) / rates.length)}</span></span>` : ""}`;
+
+  // Hours by month, the last 6 (the filters apply, the period doesn't)
+  const now = new Date();
+  const months = Array.from({ length: 6 }, (_, i) => new Date(now.getFullYear(), now.getMonth() - 5 + i, 1));
+  const hours = months.map((m, i) => {
+    const end = i < 5 ? months[i + 1] : new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    return all.filter((f) => matches(f) && f.status !== "active" && flightStart(f) * 1000 >= m && flightStart(f) * 1000 < end)
+      .reduce((a, f) => a + blockSecs(f), 0) / 3600;
+  });
+  const top = Math.max(...hours, 0.1);
+  $("lb-months").innerHTML = months.map((m, i) => `<div class="${i === 5 ? "cur" : ""}">
+    <span class="v">${hours[i] >= 10 ? Math.round(hours[i]) : hours[i].toFixed(1)}</span>
+    <i style="height:${Math.round((hours[i] / top) * 100)}%"></i>
+    <span class="m">${m.toLocaleDateString(undefined, { month: "short" })}</span></div>`).join("");
+
+  // Most flown aircraft in the period
+  const byType = new Map();
+  for (const f of fin) if (f.aircraft) byType.set(f.aircraft, (byType.get(f.aircraft) || 0) + blockSecs(f) / 3600);
+  const most = [...byType].sort((a, b) => b[1] - a[1]).slice(0, 4);
+  $("lb-most").innerHTML = most.length ? most.map(([name, h]) => `<div>
+      <div class="row between"><span>${esc(name)}</span><span>${h.toFixed(1)} h</span></div>
+      <div class="bar"><i style="width:${Math.max(2, (h / most[0][1]) * 100)}%"></i></div></div>`).join("")
+    : `<p class="none">No flights in this period.</p>`;
+
+  // The table, a page at a time
+  const pages = Math.max(1, Math.ceil(shown.length / LB_PAGE));
+  lb.page = Math.min(lb.page, pages - 1);
+  const rows = shown.slice(lb.page * LB_PAGE, (lb.page + 1) * LB_PAGE);
+  $("flights").innerHTML = rows.length ? rows.map(flightRow).join("")
+    : `<tr class="empty-row"><td colspan="8">${all.length
+      ? "No flights match. Try another period or clear the search."
+      : "No flights yet. Taxi out in your sim and FSTrack will start logging automatically."}</td></tr>`;
+  $("lb-range").textContent = shown.length ? `${lb.page * LB_PAGE + 1}–${lb.page * LB_PAGE + rows.length} of ${shown.length}` : "";
+  $("lb-prev").disabled = lb.page === 0;
+  $("lb-next").disabled = lb.page >= pages - 1;
 }
 
 function flightRow(f) {
-  const start = f.block_off || f.takeoff, end = f.block_on || f.landing;
-  const tag = f.status === "complete" ? "" : `<span class="tag ${esc(f.status)}">${esc(f.status)}</span>`;
-  return `<div class="flight ${selected === f.id ? "sel" : ""}" data-id="${f.id}">
-    <div class="r">${esc(f.dep_ident || "????")} → ${esc(f.arr_ident || "????")} ${tag}</div>
-    <div class="right r">${start && end ? fmtDur(end - start) : "—"}</div>
-    <div class="meta">${fmtDate(start)} · ${f.callsign ? esc(f.callsign) + " · " : ""}${esc(f.aircraft || "unknown")} · ${esc(simName(f.sim))}</div>
-    <div class="right meta">${fmtInt(f.distance_nm)} nm · ${landingHtml(f.landing_vs_fpm, f.landing_g)}</div>
-  </div>`;
+  const block = blockSecs(f);
+  return `<tr data-id="${f.id}">
+    <td class="dim">${shortDate(flightStart(f))}</td>
+    <td class="route">${esc(f.dep_ident || "????")} → ${esc(f.arr_ident || "????")}${f.callsign ? `<small>${esc(f.callsign)}</small>` : ""}</td>
+    <td class="actd">${esc(f.aircraft || "Unknown")}${f.registration ? `<small>${esc(f.registration)}</small>` : ""}</td>
+    <td class="dim">${esc(simName(f.sim))}</td>
+    <td class="num ${block ? "" : "dim"}">${block ? fmtDur(block) : "—"}</td>
+    <td class="num">${fmtInt(f.distance_nm)} nm</td>
+    <td class="num ${lrClass(f.landing_vs_fpm)}" ${f.landing_g != null ? `title="${gText(f.landing_g)}"` : ""}>${fpmText(f.landing_vs_fpm)}</td>
+    <td>${ratingChip(f)}</td>
+  </tr>`;
 }
 const simName = (s) => ({ msfs: "MSFS", xplane: "X-Plane", demo: "Demo" })[s] || s;
 
-async function showFlight(id) {
-  selected = id;
-  document.querySelectorAll(".flight").forEach((el) => el.classList.toggle("sel", +el.dataset.id === id));
-  const f = await (await fetch(`api/flights/${id}`)).json();
-  logLayer.clearLayers();
-  if (f.plan) drawRoute(f.plan.fixes, logLayer, { labels: false });
-  const pts = f.track.map((p) => [p[1], p[2]]);
-  if (pts.length) {
-    // Colour the line by altitude so climbs and descents stand out.
-    const maxAlt = Math.max(1, ...f.track.map((p) => p[3]));
-    const minAlt = Math.min(...f.track.map((p) => p[3]));
-    for (let i = 1; i < f.track.length; i++) {
-      const frac = (f.track[i][3] - minAlt) / Math.max(1, maxAlt - minAlt);
-      L.polyline([pts[i - 1], pts[i]], { color: logColor(frac), weight: 3 }).addTo(logLayer);
-    }
-    L.circleMarker(pts[0], { radius: 6, color: "#4ade80", fillOpacity: 1 }).bindTooltip(esc(f.dep_ident || "Start")).addTo(logLayer);
-    L.circleMarker(pts[pts.length - 1], { radius: 6, color: "#f87171", fillOpacity: 1 }).bindTooltip(esc(f.arr_ident || "End")).addTo(logLayer);
-    map.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [460, 40], paddingBottomRight: [400, 40] });
-  }
+$("flights").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr[data-id]");
+  if (tr) showFlight(+tr.dataset.id);
+});
+$("lb-q").addEventListener("input", (e) => { lb.q = e.target.value; lb.page = 0; renderLogbook(); });
+$("lb-ac").addEventListener("change", (e) => { lb.ac = e.target.value; lb.page = 0; renderLogbook(); });
+$("lb-sim").addEventListener("change", (e) => { lb.sim = e.target.value; lb.page = 0; renderLogbook(); });
+$("lb-period").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-days]");
+  if (!b) return;
+  lb.days = Number(b.dataset.days);
+  lb.page = 0;
+  localStorage.setItem(LB_KEY, String(lb.days));
+  renderLogbook();
+});
+$("lb-prev").addEventListener("click", () => { lb.page = Math.max(0, lb.page - 1); renderLogbook(); });
+$("lb-next").addEventListener("click", () => { lb.page += 1; renderLogbook(); });
 
-  const start = f.block_off || f.takeoff, end = f.block_on || f.landing;
+// A logbook flight on the map, with its details in the panel on the left.
+async function showFlight(id) {
+  let f;
+  try { f = await (await fetch(`api/flights/${id}`)).json(); } catch { showToast("Couldn't load that flight"); return; }
+  if (view !== "logflight") flightFrom = view === "hangar" || view === "dashboard" ? view : "logbook";
+  setView("logflight");
+  selected = id;
+  const start = flightStart(f), end = flightEnd(f);
   const d = $("detail");
   d.innerHTML = `
-    <div class="row between"><h3>${esc(f.dep_ident || "????")} → ${esc(f.arr_ident || "????")}</h3>
-      <button class="btn" id="close-detail">✕</button></div>
-    <div class="names">${esc(f.dep_name || "Unknown departure")} → ${esc(f.arr_name || "Unknown arrival")}</div>
-    <div class="muted">${fmtDate(start)} · ${f.callsign ? esc(f.callsign) + " · " : ""}${esc(f.aircraft || "unknown aircraft")} · ${esc(simName(f.sim))}</div>
+    <button class="linkbtn back" id="close-detail" type="button">← ${{ hangar: "Hangar", dashboard: "Dashboard" }[flightFrom] || "Logbook"}</button>
+    <div class="d-head"><div>
+      <h3>${esc(f.dep_ident || "????")} → ${esc(f.arr_ident || "????")}</h3>
+      <div class="names">${esc(f.dep_name || "Unknown departure")} → ${esc(f.arr_name || "Unknown arrival")}</div>
+      <div class="muted small">${fmtDate(start)} · ${f.callsign ? esc(f.callsign) + " · " : ""}${esc(f.aircraft || "unknown aircraft")}${f.registration ? ` · ${esc(f.registration)}` : ""} · ${esc(simName(f.sim))}</div>
+    </div>${ratingChip(f)}</div>
+    ${f.registration ? photoBox(f.registration, acInfo(f.aircraft).kind, "detail-photo") : ""}
     ${f.plan ? planVsActual(f, f.plan) : ""}
     <dl>
       <div><dt>Block time</dt><dd>${start && end ? fmtDur(end - start) : "—"}</dd></div>
       <div><dt>Air time</dt><dd>${f.takeoff && f.landing ? fmtDur(f.landing - f.takeoff) : "—"}</dd></div>
       <div><dt>Distance</dt><dd>${fmtInt(f.distance_nm)} nm</dd></div>
-      <div><dt>Max altitude</dt><dd>${fmtInt(f.max_alt_ft)} ft</dd></div>
-      <div><dt>Landing rate</dt><dd class="${lrClass(f.landing_vs_fpm)}">${lrText(f.landing_vs_fpm)}</dd></div>
+      <div><dt>Max altitude</dt><dd>${f.max_alt_ft ? `${fmtInt(f.max_alt_ft)} ft` : "—"}</dd></div>
+      <div><dt>Landing rate</dt><dd class="${lrClass(f.landing_vs_fpm)}">${fpmText(f.landing_vs_fpm)}</dd></div>
       <div><dt>Touchdown G</dt><dd class="${gClass(f.landing_g)}">${gText(f.landing_g)}</dd></div>
       <div><dt>Landings</dt><dd>${f.landings ?? 0}</dd></div>
     </dl>
@@ -646,15 +838,46 @@ async function showFlight(id) {
       <a class="btn" href="api/flights/${f.id}/geojson">Export GeoJSON</a>
       <button class="btn danger" id="del-flight">Delete</button>
     </div>`;
-  d.classList.remove("hidden");
+  fillPhotos(d);
   if (f.plan) $("flight-ofp").onclick = () => openOfp(`api/plans/${encodeURIComponent(f.plan.ofp_id)}/ofp`);
-  $("close-detail").onclick = () => { d.classList.add("hidden"); logLayer.clearLayers(); selected = null; loadLogbook(); };
+  $("close-detail").onclick = () => setView(flightFrom);
   $("del-flight").onclick = async () => {
     if (!await askConfirm("Delete this flight from the logbook?", "Delete")) return;
     const r = await fetch(`api/flights/${f.id}`, { method: "DELETE" });
     if (!r.ok) { showToast((await r.json().catch(() => ({}))).detail || "Delete failed"); return; }
-    d.classList.add("hidden"); logLayer.clearLayers(); selected = null; loadLogbook();
+    setView(flightFrom);
   };
+
+  logLayer.clearLayers();
+  if (f.plan) drawRoute(f.plan.fixes, logLayer, { labels: false });
+  let pts = f.track.map((p) => [p[1], p[2]]);
+  // No line recorded (a flight imported from another tracker): the great circle between its
+  // airports, faint and dashed, as that's not where it really went.
+  if (pts.length < 2 && f.dep_lat != null && f.arr_lat != null) {
+    pts = greatCircle([f.dep_lat, f.dep_lon], [f.arr_lat, f.arr_lon]);
+    L.polyline(pts, { color: "#B4C1CF", weight: 2, opacity: 0.7, dashArray: "6 6", interactive: false }).addTo(logLayer);
+    L.circleMarker(pts[0], { radius: 6, color: "#5BD69A", fillOpacity: 1 }).bindTooltip(esc(f.dep_ident)).addTo(logLayer);
+    L.circleMarker(pts[pts.length - 1], { radius: 6, color: "#E5484D", fillOpacity: 1 }).bindTooltip(esc(f.arr_ident)).addTo(logLayer);
+  } else if (pts.length) {
+    // Colour the line by altitude so climbs and descents stand out.
+    const maxAlt = Math.max(1, ...f.track.map((p) => p[3]));
+    const minAlt = Math.min(...f.track.map((p) => p[3]));
+    for (let i = 1; i < f.track.length; i++) {
+      const frac = (f.track[i][3] - minAlt) / Math.max(1, maxAlt - minAlt);
+      L.polyline([pts[i - 1], pts[i]], { color: logColor(frac), weight: 3 }).addTo(logLayer);
+    }
+    L.circleMarker(pts[0], { radius: 6, color: "#5BD69A", fillOpacity: 1 }).bindTooltip(esc(f.dep_ident || "Start")).addTo(logLayer);
+    L.circleMarker(pts[pts.length - 1], { radius: 6, color: "#E5484D", fillOpacity: 1 }).bindTooltip(esc(f.arr_ident || "End")).addTo(logLayer);
+    const at = f.landing && f.landing_vs_fpm != null && touchdownAt(f.track.map((p) => [p[1], p[2], p[3], p[7], p[0]]), f.landing);
+    if (at) L.marker(at, { icon: landingIcon(f.landing_vs_fpm, f.landing_g), interactive: false, pane: "loglanding" }).addTo(logLayer);
+  }
+  if (pts.length) {
+    // Keep the line clear of the panel: beside it on a computer, above it on a phone.
+    const narrow = matchMedia("(max-width: 760px)").matches;
+    map.fitBounds(L.latLngBounds(pts), narrow
+      ? { paddingTopLeft: [24, 24], paddingBottomRight: [24, Math.min(d.offsetHeight, map.getSize().y * 0.6) + 24] }
+      : { paddingTopLeft: [520, 48], paddingBottomRight: [90, 48] });
+  }
 }
 
 function profileSvg(track) {
@@ -665,9 +888,754 @@ function profileSvg(track) {
   const y = (a) => H - 4 - ((a - minAlt) / Math.max(1, maxAlt - minAlt)) * (H - 14);
   const line = track.map((p) => `${x(p[0]).toFixed(1)},${y(p[3]).toFixed(1)}`).join(" ");
   return `<svg class="profile" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
-    <polygon points="0,${H} ${line} ${W},${H}" fill="rgba(56,189,248,.15)"/>
-    <polyline points="${line}" fill="none" stroke="#38bdf8" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
-    <text x="4" y="12" fill="#94a3b8" font-size="10">${fmtInt(maxAlt)} ft</text></svg>`;
+    <polygon points="0,${H} ${line} ${W},${H}" style="fill: var(--accent-soft)"/>
+    <polyline points="${line}" fill="none" style="stroke: var(--accent)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+    <text x="4" y="12" fill="#8FA0B3" font-size="10">${fmtInt(maxAlt)} ft</text></svg>`;
+}
+
+// ---------------------------------------------------------- aircraft photos
+// Photos of real aircraft by registration, from Planespotters.net's public photo API. Asked for by
+// this page (not the FSTrack server) and shown straight from Planespotters, always with the
+// photographer's name and a link to the photo's page there.
+const PHOTO_API = "https://api.planespotters.net/pub/photos/reg/";
+const photoKnown = new Map();  // registration -> { src, link, by } or null (no photo)
+const photoAsks = new Map();  // registration -> Promise of the same
+const normReg = (r) => (r || "").trim().toUpperCase();
+const validReg = (r) => /^[A-Z0-9][A-Z0-9-]{1,9}$/.test(r);
+
+function aircraftPhoto(reg) {
+  reg = normReg(reg);
+  if (!validReg(reg)) return Promise.resolve(null);
+  if (photoKnown.has(reg)) return Promise.resolve(photoKnown.get(reg));
+  if (!photoAsks.has(reg)) {
+    photoAsks.set(reg, fetch(PHOTO_API + encodeURIComponent(reg))
+      .then((r) => {
+        if (r.ok) return r.json();
+        if (r.status === 404) return null;
+        throw new Error(`HTTP ${r.status}`);  // blocked or down: not remembered, asked again next time
+      })
+      .then((d) => {
+        const p = d?.photos?.[0];
+        const photo = p && (p.thumbnail_large?.src || p.thumbnail?.src)
+          ? { src: p.thumbnail_large?.src || p.thumbnail.src, link: p.link, by: p.photographer || "" } : null;
+        photoKnown.set(reg, photo);
+        return photo;
+      })
+      .catch(() => false)  // offline or refused: shown as unavailable, asked again next time
+      .finally(() => photoAsks.delete(reg)));
+  }
+  return photoAsks.get(reg);
+}
+
+function photoInner(reg, photo, kind) {
+  if (!photo) {
+    const r = normReg(reg);
+    const msg = !validReg(r) ? "No registration" : photo === false ? "Photo unavailable" : `No photo of ${esc(r)} yet`;
+    return `<div class="ph-none">${acIcon(kind)}<span>${msg}</span></div>`;
+  }
+  const link = /^https:\/\//.test(photo.link || "") ? photo.link : "https://www.planespotters.net/";
+  return `<img src="${esc(photo.src)}" alt="${esc(normReg(reg))}" loading="lazy" referrerpolicy="no-referrer">
+    <a class="photo-credit" href="${esc(link)}" target="_blank" rel="noopener">© ${esc(photo.by || "Photographer")} · Planespotters.net</a>`;
+}
+// A photo box for `reg`: drawn at once when the photo is known, else filled in by fillPhotos().
+function photoBox(reg, kind, cls = "") {
+  reg = normReg(reg);
+  const known = photoKnown.has(reg) || !validReg(reg);
+  const empty = known && !photoKnown.get(reg);
+  return `<div class="ac-photo ${cls}${known ? "" : " loading"}${empty ? " empty" : ""}" data-reg="${esc(reg)}" data-kind="${esc(kind || "")}">${
+    known ? photoInner(reg, photoKnown.get(reg) ?? null, kind) : ""}</div>`;
+}
+function fillPhotos(root) {
+  root.querySelectorAll(".ac-photo.loading").forEach((el) => {
+    aircraftPhoto(el.dataset.reg).then((photo) => {
+      if (!el.isConnected) return;
+      el.classList.remove("loading");
+      el.classList.toggle("empty", !photo);
+      el.innerHTML = photoInner(el.dataset.reg, photo, el.dataset.kind || null);
+    });
+  });
+}
+
+// ------------------------------------------------------------------ hangar
+// Every aircraft you've flown, from the logbook: the sims report an ICAO type code (B738) or, for
+// some MSFS aircraft, the model's title. Known codes get their full name and kind.
+const AC_KIND = { jet: "Airliner", rj: "Regional jet", bizjet: "Business jet", tprop: "Turboprop", piston: "Piston", twin: "Piston twin", heli: "Helicopter", mil: "Military" };
+const AC_TYPES = {
+  A318: ["Airbus A318", "jet"], A319: ["Airbus A319", "jet"], A320: ["Airbus A320", "jet"], A321: ["Airbus A321", "jet"],
+  A19N: ["Airbus A319neo", "jet"], A20N: ["Airbus A320neo", "jet"], A21N: ["Airbus A321neo", "jet"],
+  A306: ["Airbus A300-600", "jet"], A310: ["Airbus A310", "jet"], A332: ["Airbus A330-200", "jet"], A333: ["Airbus A330-300", "jet"],
+  A339: ["Airbus A330-900neo", "jet"], A359: ["Airbus A350-900", "jet"], A35K: ["Airbus A350-1000", "jet"], A388: ["Airbus A380-800", "jet"],
+  BCS1: ["Airbus A220-100", "jet"], BCS3: ["Airbus A220-300", "jet"],
+  B736: ["Boeing 737-600", "jet"], B737: ["Boeing 737-700", "jet"], B738: ["Boeing 737-800", "jet"], B739: ["Boeing 737-900", "jet"],
+  B37M: ["Boeing 737 MAX 7", "jet"], B38M: ["Boeing 737 MAX 8", "jet"], B39M: ["Boeing 737 MAX 9", "jet"], B3XM: ["Boeing 737 MAX 10", "jet"],
+  B744: ["Boeing 747-400", "jet"], B748: ["Boeing 747-8", "jet"], B752: ["Boeing 757-200", "jet"], B753: ["Boeing 757-300", "jet"],
+  B762: ["Boeing 767-200", "jet"], B763: ["Boeing 767-300", "jet"], B764: ["Boeing 767-400", "jet"],
+  B772: ["Boeing 777-200", "jet"], B77L: ["Boeing 777-200LR", "jet"], B773: ["Boeing 777-300", "jet"], B77W: ["Boeing 777-300ER", "jet"],
+  B778: ["Boeing 777-8", "jet"], B779: ["Boeing 777-9", "jet"], B788: ["Boeing 787-8", "jet"], B789: ["Boeing 787-9", "jet"], B78X: ["Boeing 787-10", "jet"],
+  B712: ["Boeing 717-200", "jet"], MD11: ["McDonnell Douglas MD-11", "jet"], MD82: ["McDonnell Douglas MD-82", "jet"],
+  MD83: ["McDonnell Douglas MD-83", "jet"], MD88: ["McDonnell Douglas MD-88", "jet"], DC10: ["McDonnell Douglas DC-10", "jet"],
+  CONC: ["Concorde", "jet"], F100: ["Fokker 100", "jet"], F70: ["Fokker 70", "jet"], B461: ["BAe 146-100", "rj"], B462: ["BAe 146-200", "rj"],
+  B463: ["BAe 146-300", "rj"], RJ85: ["Avro RJ85", "rj"], RJ1H: ["Avro RJ100", "rj"],
+  CRJ2: ["Bombardier CRJ200", "rj"], CRJ5: ["Bombardier CRJ550", "rj"], CRJ7: ["Bombardier CRJ700", "rj"], CRJ9: ["Bombardier CRJ900", "rj"],
+  CRJX: ["Bombardier CRJ1000", "rj"], E170: ["Embraer E170", "rj"], E175: ["Embraer E175", "rj"], E190: ["Embraer E190", "rj"],
+  E195: ["Embraer E195", "rj"], E290: ["Embraer E190-E2", "rj"], E295: ["Embraer E195-E2", "rj"], E145: ["Embraer ERJ-145", "rj"],
+  AT43: ["ATR 42-300", "tprop"], AT45: ["ATR 42-500", "tprop"], AT46: ["ATR 42-600", "tprop"], AT72: ["ATR 72", "tprop"], AT76: ["ATR 72-600", "tprop"],
+  DH8A: ["Dash 8-100", "tprop"], DH8C: ["Dash 8-300", "tprop"], DH8D: ["Dash 8-400", "tprop"], SF34: ["Saab 340", "tprop"],
+  DHC6: ["DHC-6 Twin Otter", "tprop"], DHC2: ["DHC-2 Beaver", "piston"], DHC3: ["DHC-3 Otter", "tprop"], C208: ["Cessna 208 Caravan", "tprop"],
+  PC12: ["Pilatus PC-12", "tprop"], PC6T: ["Pilatus PC-6 Porter", "tprop"], KODI: ["Daher Kodiak 100", "tprop"],
+  TBM7: ["Daher TBM 700", "tprop"], TBM8: ["Daher TBM 850", "tprop"], TBM9: ["Daher TBM 930", "tprop"],
+  BE9L: ["Beechcraft King Air C90", "tprop"], BE20: ["Beechcraft King Air 200", "tprop"], B350: ["Beechcraft King Air 350", "tprop"],
+  C25A: ["Cessna Citation CJ2", "bizjet"], C25B: ["Cessna Citation CJ3", "bizjet"], C25C: ["Cessna Citation CJ4", "bizjet"],
+  C510: ["Cessna Citation Mustang", "bizjet"], C525: ["Cessna CitationJet", "bizjet"], C560: ["Cessna Citation V", "bizjet"],
+  C680: ["Cessna Citation Sovereign", "bizjet"], C68A: ["Cessna Citation Latitude", "bizjet"], C700: ["Cessna Citation Longitude", "bizjet"],
+  C750: ["Cessna Citation X", "bizjet"], SF50: ["Cirrus Vision Jet", "bizjet"], HDJT: ["HondaJet", "bizjet"], E50P: ["Embraer Phenom 100", "bizjet"],
+  E55P: ["Embraer Phenom 300", "bizjet"], CL35: ["Challenger 350", "bizjet"], CL60: ["Challenger 650", "bizjet"],
+  GLF4: ["Gulfstream G450", "bizjet"], GLF5: ["Gulfstream G550", "bizjet"], GLF6: ["Gulfstream G650", "bizjet"], GLEX: ["Global Express", "bizjet"],
+  LJ35: ["Learjet 35", "bizjet"], LJ45: ["Learjet 45", "bizjet"], LJ75: ["Learjet 75", "bizjet"], PC24: ["Pilatus PC-24", "bizjet"],
+  C150: ["Cessna 150", "piston"], C152: ["Cessna 152", "piston"], C172: ["Cessna 172 Skyhawk", "piston"], C182: ["Cessna 182 Skylane", "piston"],
+  C206: ["Cessna 206", "piston"], C210: ["Cessna 210", "piston"], C310: ["Cessna 310", "twin"], C337: ["Cessna 337 Skymaster", "twin"],
+  P28A: ["Piper PA-28 Cherokee", "piston"], P28B: ["Piper PA-28 Dakota", "piston"], P28R: ["Piper PA-28R Arrow", "piston"],
+  PA18: ["Piper PA-18 Super Cub", "piston"], J3: ["Piper J-3 Cub", "piston"], PA44: ["Piper PA-44 Seminole", "twin"],
+  PA34: ["Piper PA-34 Seneca", "twin"], P46T: ["Piper M600", "tprop"], PA46: ["Piper PA-46 Malibu", "piston"],
+  SR20: ["Cirrus SR20", "piston"], SR22: ["Cirrus SR22", "piston"], S22T: ["Cirrus SR22T", "piston"],
+  DA40: ["Diamond DA40", "piston"], DA42: ["Diamond DA42", "twin"], DA62: ["Diamond DA62", "twin"], DV20: ["Diamond DA20", "piston"],
+  BE33: ["Beechcraft Bonanza F33", "piston"], BE35: ["Beechcraft Bonanza V35", "piston"], BE36: ["Beechcraft Bonanza G36", "piston"],
+  BE58: ["Beechcraft Baron 58", "twin"], BE18: ["Beechcraft Model 18", "twin"], M20P: ["Mooney M20", "piston"], M20T: ["Mooney M20 Turbo", "piston"],
+  XCUB: ["CubCrafters XCub", "piston"], NXCB: ["CubCrafters NX Cub", "piston"], VL3: ["JMB VL3", "piston"], ICON: ["Icon A5", "piston"],
+  CAP1: ["CAP 10", "piston"], E300: ["Extra 300", "piston"], E330: ["Extra 330", "piston"], PTS2: ["Pitts S-2", "piston"],
+  DC3: ["Douglas DC-3", "twin"], DC6: ["Douglas DC-6", "twin"], JU52: ["Junkers Ju 52", "twin"], SPIT: ["Supermarine Spitfire", "mil"],
+  P51: ["P-51 Mustang", "mil"], C130: ["Lockheed C-130 Hercules", "mil"], C17: ["Boeing C-17 Globemaster", "mil"], A400: ["Airbus A400M", "mil"],
+  F18: ["F/A-18 Hornet", "mil"], FA18: ["F/A-18 Hornet", "mil"], EUFI: ["Eurofighter Typhoon", "mil"],
+  EC35: ["Airbus H135", "heli"], EC45: ["Airbus H145", "heli"], AS50: ["Airbus H125", "heli"], H160: ["Airbus H160", "heli"],
+  B06: ["Bell 206 JetRanger", "heli"], B407: ["Bell 407", "heli"], B412: ["Bell 412", "heli"], R22: ["Robinson R22", "heli"],
+  R44: ["Robinson R44", "heli"], R66: ["Robinson R66", "heli"], S76: ["Sikorsky S-76", "heli"], UH1: ["Bell UH-1 Huey", "heli"],
+};
+const AC_ICON = {
+  plane: `<path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/>`,
+  small: `<path d="M11 3h2v5h8v2.2l-8 1.3V18l3 1.5V21h-8v-1.5l3-1.5v-6.5l-8-1.3V8h8z"/>`,
+  heli: `<path d="M3 5h18v1.6H13v1.6c3 .4 5 2.4 5 5.3 0 2-1.2 3.3-3.2 3.3h-.8v1.5h4v1.6H6v-1.6h4v-1.5H9.2C7.2 16.8 6 15.5 6 13.5c0-2.9 2-4.9 5-5.3V6.6H3z"/>`,
+};
+const acIcon = (kind) => `<svg viewBox="0 0 24 24" aria-hidden="true" class="${["heli", "piston", "twin", "tprop"].includes(kind) ? "" : "tilt"}">${kind === "heli" ? AC_ICON.heli : ["piston", "twin", "tprop"].includes(kind) ? AC_ICON.small : AC_ICON.plane}</svg>`;
+
+// What the logbook's aircraft name means: { code, name, kind } (kind null when unknown).
+function acInfo(raw) {
+  const s = (raw || "").trim();
+  if (!s) return { code: "", name: "Unknown aircraft", kind: null };
+  const known = AC_TYPES[s.toUpperCase()];
+  if (known) return { code: s.toUpperCase(), name: known[0], kind: known[1] };
+  return { code: /^[A-Z0-9]{2,4}$/i.test(s) ? s.toUpperCase() : "", name: s, kind: null };
+}
+
+// Smooth / Normal / Firm / Hard, by how fast the aircraft was sinking at touchdown.
+const RATINGS = [["smooth", "Smooth", 150], ["normal", "Normal", 300], ["firm", "Firm", 600], ["hard", "Hard", Infinity]];
+const rateOf = (vs) => RATINGS.find(([, , max]) => Math.abs(vs) < max);
+
+// One aircraft's figures from its flights (newest first).
+function acStats(flights) {
+  const done = flights.filter((f) => f.status !== "active");
+  const rates = done.map((f) => f.landing_vs_fpm).filter((v) => v != null);
+  const quality = Object.fromEntries(RATINGS.map(([k]) => [k, 0]));
+  for (const v of rates) quality[rateOf(v)[0]]++;
+  return {
+    flights: done.length,
+    hours: done.reduce((a, f) => a + blockSecs(f), 0) / 3600,
+    nm: done.reduce((a, f) => a + (f.distance_nm || 0), 0),
+    avg: rates.length ? rates.reduce((a, v) => a + v, 0) / rates.length : null,
+    best: rates.length ? rates.reduce((a, v) => (Math.abs(v) < Math.abs(a) ? v : a)) : null,
+    quality, landings: rates.length,
+    last: flights[0] || null,
+    first: flights[flights.length - 1] || null,
+    sims: [...new Set(flights.map((f) => simName(f.sim)).filter(Boolean))],
+  };
+}
+
+const HG_SORT_KEY = "fstrack.hangarSort";
+let hangarSort = localStorage.getItem(HG_SORT_KEY) || "hours";
+let hangarSel = null;  // the aircraft open in the hangar (its logbook name), or null for all of them
+let hangarCur = null;  // the aircraft in the sim when the hangar was last drawn
+
+const currentAircraft = () => (lastSnapshot?.telemetry?.aircraft || "").trim();
+
+function hangarGroups() {
+  const groups = new Map();
+  for (const f of flightsCache) {
+    const key = (f.aircraft || "").trim();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(f);
+  }
+  const cur = currentAircraft();
+  if (cur && !groups.has(cur)) groups.set(cur, []);  // in the sim now, not flown yet
+  const curReg = normReg(lastSnapshot?.telemetry?.registration);
+  return [...groups].map(([key, flights]) => {
+    // The registrations flown, newest first; the one in the sim now comes first.
+    const regs = [...new Set([...(key === cur && curReg ? [curReg] : []), ...flights.map((f) => normReg(f.registration)).filter(Boolean)])];
+    return { key, info: acInfo(key), stats: acStats(flights), flights, regs };
+  });
+}
+
+function qualityBar(q, total) {
+  if (!total) return `<div class="ac-quality empty"><i></i></div>`;
+  return `<div class="ac-quality" title="${RATINGS.map(([k, label]) => `${label} ${q[k]}`).join(" · ")}">${
+    RATINGS.filter(([k]) => q[k]).map(([k]) => `<i class="${k}" style="flex:${q[k]}"></i>`).join("")}</div>`;
+}
+
+function renderHangar() {
+  if (view !== "hangar") return;
+  hangarCur = currentAircraft();
+  const groups = hangarGroups();
+  const sel = hangarSel != null && groups.find((g) => g.key === hangarSel);
+  $("hangar-list").classList.toggle("hidden", !!sel);
+  $("hangar-detail").classList.toggle("hidden", !sel);
+  if (sel) { renderAircraft(sel); return; }
+
+  const total = groups.reduce((a, g) => a + g.stats.hours, 0);
+  $("hg-kicker").textContent = `${groups.length} aircraft · ${total.toFixed(1)} hours`;
+  document.querySelectorAll("#hg-sort button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.sort === hangarSort)));
+  const by = {
+    hours: (a, b) => b.stats.hours - a.stats.hours,
+    recent: (a, b) => (flightStart(b.stats.last || {}) || 0) - (flightStart(a.stats.last || {}) || 0),
+    name: (a, b) => a.info.name.localeCompare(b.info.name),
+  }[hangarSort];
+  groups.sort((a, b) => (b.key === hangarCur) - (a.key === hangarCur) || by(a, b));
+  $("hg-grid").innerHTML = groups.length ? groups.map(({ key, info, stats, regs }) => {
+    const now = key && key === hangarCur;
+    const last = stats.last;
+    return `<div class="ac-card${now ? " now" : ""}" role="button" tabindex="0" data-ac="${esc(key)}" aria-label="${esc(info.name)}">
+      ${photoBox(regs[0], info.kind, "cover")}
+      <div class="ac-top"><span class="ac-icon">${acIcon(info.kind)}</span>
+        <div class="ac-id">${info.code || regs[0] ? `<span class="ac-code">${esc([info.code, regs[0]].filter(Boolean).join(" · "))}</span>` : ""}<span class="ac-kind">${esc(AC_KIND[info.kind] || "Aircraft")}</span></div>
+        ${now ? `<span class="rating live">In the sim</span>` : ""}</div>
+      <h3 class="ac-name">${esc(info.name)}</h3>
+      <dl class="ac-stats">
+        <div><dt>Hours</dt><dd>${stats.hours.toFixed(1)}</dd></div>
+        <div><dt>Flights</dt><dd>${stats.flights}</dd></div>
+        <div><dt>Distance</dt><dd>${fmtInt(stats.nm)}<small> nm</small></dd></div>
+        <div><dt>Landing</dt><dd class="${lrClass(stats.avg)}">${stats.avg != null ? minus(Math.round(stats.avg)) : "—"}</dd></div>
+      </dl>
+      ${qualityBar(stats.quality, stats.landings)}
+      <div class="ac-foot"><span>${last ? `Last flown ${shortDate(flightStart(last))} · ${esc(last.dep_ident || "????")} → ${esc(last.arr_ident || "????")}` : "Not flown yet"}</span>
+        <span>${esc(stats.sims.join(" · "))}</span></div>
+    </div>`;
+  }).join("") : `<div class="panel-card hg-empty"><h2>Your hangar is empty</h2>
+      <p class="muted">Every aircraft you fly shows up here with its hours, flights and landings, as soon as FSTrack logs a flight in it.</p></div>`;
+  fillPhotos($("hg-grid"));
+}
+
+function renderAircraft({ key, info, stats, flights, regs }) {
+  const done = flights.filter((f) => f.status !== "active");
+  // Hours by month, the last 6
+  const now = new Date();
+  const months = Array.from({ length: 6 }, (_, i) => new Date(now.getFullYear(), now.getMonth() - 5 + i, 1));
+  const hours = months.map((m, i) => {
+    const end = i < 5 ? months[i + 1] : new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    return done.filter((f) => flightStart(f) * 1000 >= m && flightStart(f) * 1000 < end).reduce((a, f) => a + blockSecs(f), 0) / 3600;
+  });
+  const top = Math.max(...hours, 0.1);
+  // Routes and airports
+  const routes = new Map(), airports = new Map();
+  for (const f of done) {
+    const r = `${f.dep_ident || "????"} → ${f.arr_ident || "????"}`;
+    const e = routes.get(r) || { n: 0, h: 0 };
+    routes.set(r, { n: e.n + 1, h: e.h + blockSecs(f) / 3600 });
+    for (const a of [f.dep_ident, f.arr_ident]) if (a) airports.set(a, (airports.get(a) || 0) + 1);
+  }
+  const topRoutes = [...routes].sort((a, b) => b[1].n - a[1].n || b[1].h - a[1].h).slice(0, 5);
+  const topAirports = [...airports].sort((a, b) => b[1] - a[1]).slice(0, 12);
+  const now_ = key && key === hangarCur;
+  const recent = flights.slice(0, 10);
+  const curReg = now_ ? normReg(lastSnapshot?.telemetry?.registration) : "";
+  const tails = regs.map((r) => {
+    const fl = done.filter((f) => normReg(f.registration) === r);
+    return { reg: r, n: fl.length, h: fl.reduce((a, f) => a + blockSecs(f), 0) / 3600,
+      last: flights.find((f) => normReg(f.registration) === r) };
+  });
+
+  $("hangar-detail").innerHTML = `
+    <button class="linkbtn back" id="hg-back" type="button">← Hangar</button>
+    <header class="page-head">
+      <div class="ac-hero">
+        <span class="ac-icon lg">${acIcon(info.kind)}</span>
+        <div class="ph-text">
+          <span class="ph-kicker">${[info.code, AC_KIND[info.kind], stats.sims.join(" · ")].filter(Boolean).map(esc).join(" · ")}</span>
+          <h1>${esc(info.name)}</h1>
+          <span class="ph-sub">${stats.first ? `First flown ${shortDate(flightStart(stats.first))} · last flown ${shortDate(flightStart(stats.last))}` : "Not flown yet"}${now_ ? ` · <span class="accent-text">in the sim now</span>` : ""}</span>
+        </div>
+      </div>
+      ${flights.length ? `<button class="btn lg" id="hg-logbook" type="button">Show in logbook</button>` : ""}
+    </header>
+    ${regs.length ? photoBox(regs[0], info.kind, "hero") : ""}
+
+    <section class="tiles">
+      ${tile("Flight time", `${stats.hours.toFixed(1)}<small> h</small>`, stats.flights ? `${fmtMins((stats.hours * 60) / stats.flights)} per flight on average` : "")}
+      ${tile("Flights", fmtInt(stats.flights), `${airports.size} airport${airports.size === 1 ? "" : "s"} visited`)}
+      ${tile("Distance flown", `${fmtInt(stats.nm)}<small> nm</small>`, stats.nm ? `≈ ${(stats.nm / AROUND_EARTH_NM).toFixed(1)} × around the Earth` : "")}
+      ${tile("Avg touchdown rate", stats.avg != null ? `${minus(Math.round(stats.avg))}<small> fpm</small>` : "—",
+        stats.best != null ? `Best: ${fpmText(stats.best)}` : "No landings yet", stats.best != null ? "good" : "")}
+    </section>
+
+    <div class="cols">
+      <section class="panel-card grow2">
+        <div class="pc-head"><h2>Hours by month</h2><span class="muted small">Last 6 months</span></div>
+        <div class="bars">${months.map((m, i) => `<div class="${i === 5 ? "cur" : ""}">
+          <span class="v">${hours[i] >= 10 ? Math.round(hours[i]) : hours[i].toFixed(1)}</span>
+          <i style="height:${Math.round((hours[i] / top) * 100)}%"></i>
+          <span class="m">${m.toLocaleDateString(undefined, { month: "short" })}</span></div>`).join("")}</div>
+      </section>
+      <section class="panel-card grow1">
+        <div class="pc-head"><h2>Landings</h2><span class="muted small">${stats.landings} rated</span></div>
+        <div class="most">${RATINGS.map(([k, label]) => `<div>
+          <div class="row between"><span><span class="rating ${k === "normal" ? "" : k}">${label}</span></span><span>${stats.quality[k]}</span></div>
+          <div class="bar q-${k}"><i style="width:${stats.landings ? Math.max(stats.quality[k] ? 2 : 0, (stats.quality[k] / stats.landings) * 100) : 0}%"></i></div></div>`).join("")}</div>
+      </section>
+    </div>
+
+    <div class="cols">
+      <section class="panel-card grow1">
+        <h2>Top routes</h2>
+        <div class="kvlist plain">${topRoutes.length ? topRoutes.map(([r, e]) => `<div><span class="mono">${esc(r)}</span>
+          <span>${e.n} × · ${e.h.toFixed(1)} h</span></div>`).join("") : `<p class="muted small">No completed flights yet.</p>`}</div>
+      </section>
+      <section class="panel-card grow1">
+        <div class="pc-head"><h2>Airports</h2><span class="muted small">${airports.size} visited</span></div>
+        <div class="apt-chips">${topAirports.length ? topAirports.map(([a, n]) => `<span class="apt-chip"><b>${esc(a)}</b>${n}</span>`).join("")
+          : `<p class="muted small">None yet.</p>`}</div>
+      </section>
+    </div>
+
+    ${tails.length ? `<section class="panel-card">
+      <div class="pc-head"><h2>Registrations</h2><span class="muted small">From the liveries you've flown</span></div>
+      <div class="tails">${tails.map((x) => `<div class="tail">
+        ${photoBox(x.reg, info.kind, "thumb")}
+        <div class="tail-text"><b class="mono">${esc(x.reg)}</b>${x.reg === curReg ? ` <span class="rating live">In the sim</span>` : ""}
+          <span class="muted small">${x.n} flight${x.n === 1 ? "" : "s"} · ${x.h.toFixed(1)} h${x.last ? ` · last ${shortDate(flightStart(x.last))}` : ""}</span></div>
+      </div>`).join("")}</div>
+    </section>` : ""}
+
+    ${recent.length ? `<section class="panel-card flush">
+      <div class="pc-head table-head"><h2>Recent flights</h2>${flights.length > recent.length ? `<button class="linkbtn" id="hg-all" type="button">All ${flights.length} in the logbook</button>` : ""}</div>
+      <div class="hscroll"><table class="ftable"><thead><tr><th>Date</th><th>Route</th><th>Aircraft</th><th>Simulator</th><th class="num">Block</th>
+        <th class="num">Distance</th><th class="num">Touchdown</th><th>Landing</th></tr></thead>
+        <tbody id="hg-flights">${recent.map(flightRow).join("")}</tbody></table></div>
+    </section>` : ""}`;
+
+  fillPhotos($("hangar-detail"));
+  $("hg-back").onclick = () => { hangarSel = null; renderHangar(); $("v-hangar").scrollTop = 0; };
+  const toLogbook = () => { lb.ac = key; lb.q = ""; lb.sim = ""; lb.days = 0; lb.page = 0; $("lb-q").value = ""; setView("logbook"); };
+  if ($("hg-logbook")) $("hg-logbook").onclick = toLogbook;
+  if ($("hg-all")) $("hg-all").onclick = toLogbook;
+  $("hg-flights")?.addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-id]");
+    if (tr) showFlight(+tr.dataset.id);
+  });
+}
+
+function openAircraftCard(e) {
+  if (e.target.closest("a")) return;  // the photo credit opens Planespotters
+  if (e.type === "keydown" && e.key !== "Enter" && e.key !== " ") return;
+  const card = e.target.closest(".ac-card");
+  if (!card) return;
+  e.preventDefault();
+  hangarSel = card.dataset.ac;
+  renderHangar();
+  $("v-hangar").scrollTop = 0;
+}
+$("hg-grid").addEventListener("click", openAircraftCard);
+$("hg-grid").addEventListener("keydown", openAircraftCard);
+$("hg-sort").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-sort]");
+  if (!b) return;
+  hangarSort = b.dataset.sort;
+  localStorage.setItem(HG_SORT_KEY, hangarSort);
+  renderHangar();
+});
+
+// ------------------------------------------------------------------ pages
+// The dashboard and the live flight page: drawn from the live feed at most once a second, and
+// only while one of them is showing.
+const AROUND_EARTH_NM = 21600;
+const STAGES = ["Preflight", "Taxi out", "Takeoff", "Climb", "Cruise", "Descent", "Landed"];
+const zulu = (ts) => { if (!ts) return "—"; const d = new Date(ts * 1000); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}Z`; };
+const flText = (ft) => (ft >= 18000 ? `FL${Math.round(ft / 100)}` : `${fmtInt(ft)} ft`);
+let pagesDrawnAt = 0;
+let airStage = 3;  // the last climb / cruise / descent seen, kept through level-offs
+
+function renderPages(now = false) {
+  if (view === "hangar" && currentAircraft() !== hangarCur) renderHangar();  // a different aircraft loaded in the sim
+  if (view !== "dashboard" && view !== "live") return;
+  if (!now && Date.now() - pagesDrawnAt < 1000) return;
+  pagesDrawnAt = Date.now();
+  if (view === "dashboard") renderDashboard(); else renderLive();
+}
+
+// Where the flight is now, as one of STAGES.
+function flightStage(s) {
+  const f = s.flight, t = s.telemetry;
+  if (f.phase === "taxi_out") return 1;
+  if (f.phase === "landed") return 6;
+  if (f.phase !== "airborne") return 0;
+  if (!t) return airStage;
+  if (f.takeoff && t.timestamp - f.takeoff < 60) return 2;
+  if (t.vs_fpm > 400) airStage = 3;
+  else if (t.vs_fpm < -400) airStage = 5;
+  else if (t.alt_ft >= (f.max_alt_ft || 0) - 1500) airStage = 4;
+  return airStage;
+}
+
+// The current flight, as the pages show it: null with no flight and no plan.
+function liveInfo() {
+  const s = lastSnapshot;
+  if (!s) return null;
+  const f = s.flight, t = s.telemetry, p = s.plan;
+  const planned = !!(p && (!f.flight_id || f.plan_id === p.ofp_id));
+  if (f.phase === "idle" && !planned) return null;
+  const pr = planned ? s.progress : null;
+  const stage = flightStage(s);
+  let frac = null;
+  if (f.phase === "landed") frac = 1;
+  else if (pr?.total_nm > 0) frac = Math.max(0, Math.min(1, 1 - pr.to_go_nm / pr.total_nm));
+  const start = f.block_off || f.takeoff;
+  return {
+    s, f, t, p, pr, planned, stage, frac, start,
+    dep: planned ? p.origin : f.dep_ident || null,
+    arr: planned ? p.destination : null,
+    aircraft: (planned && p.aircraft_icao) || t?.aircraft || "",
+    callsign: (planned && p.callsign) || f.callsign || "",
+    elapsed: start && t ? t.timestamp - start : null,
+    eta: pr?.dest_eta || null,
+  };
+}
+function stageLabel(i) {
+  if (!i) return { text: lastSnapshot?.flight?.phase === "idle" ? "Planned" : "Preflight", cls: "idle" };
+  return { text: i >= 2 && i <= 5 ? `In flight · ${STAGES[i]}` : STAGES[i], cls: "" };
+}
+
+// The route boxes on the dashboard and live pages sit on a small still map with the same base
+// map as the live map (the one picked under Layers), made the first time the box is drawn.
+function routeMapBase(el) {
+  if (!el._mini) {
+    el.innerHTML = `<div class="rm-tiles"></div><div class="rm-mark"></div><div class="rm-over"></div>`;
+    el._mini = L.map(el.firstElementChild, {
+      zoomControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false,
+      keyboard: false, touchZoom: false, tap: false, zoomSnap: 0, fadeAnimation: false, zoomAnimation: false,
+      inertia: false, worldCopyJump: false,
+    }).setView([30, -40], 1);
+    el._mini.attributionControl.setPrefix(false);
+    el._size = "";
+  }
+  const name = baseLayers[localStorage.getItem("fstrack.base")] ? localStorage.getItem("fstrack.base") : "Dark";
+  if (el._baseName !== name) {
+    if (el._base) el._mini.removeLayer(el._base);
+    const src = baseLayers[name];
+    el._base = L.tileLayer(src._url, { ...src.options }).addTo(el._mini);
+    el._baseName = name;
+  }
+  const size = `${el.clientWidth}x${el.clientHeight}`;
+  if (el._size !== size) { el._mini.invalidateSize({ animate: false }); el._size = size; el._fit = ""; }
+  return el._mini;
+}
+
+// The flown line coloured by altitude, as on the live map (same scale, so the same colours):
+// one SVG path per run of points of one colour, each run sharing its end with the next.
+function altRuns(pts, path) {
+  const runs = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const key = trailScale.key(pts[i][2], pts[i][3]), run = runs[runs.length - 1];
+    if (run && run.key === key) run.pts.push(pts[i + 1]);
+    else runs.push({ key, pts: [pts[i], pts[i + 1]] });
+  }
+  return runs.map((r) => `<path d="${path(r.pts)}" fill="none" stroke="${trailScale.color(r.key)}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`).join("");
+}
+
+// The part of the world the plan takes up, as [south, north, west, east]. It stays put while the
+// flight is on (or near) the route; only a flight well off it widens the view, and then in big
+// steps (a quarter of the route's size, then half, then all of it), so the map never creeps.
+function planView(plan, flight) {
+  const box = (pts) => pts.reduce(([s, n, w, e], [la, lo]) => [Math.min(s, la), Math.max(n, la), Math.min(w, lo), Math.max(e, lo)], [90, -90, 1e9, -1e9]);
+  const b = box(plan), f = box(flight), span = Math.max(b[1] - b[0], b[3] - b[2], 0.5);
+  const extra = (over) => (over <= span * 0.05 ? 0 : span * 0.25 * 2 ** Math.max(0, Math.ceil(Math.log2(over / (span * 0.25)))));
+  return [Math.max(-85, b[0] - extra(b[0] - f[0])), Math.min(85, b[1] + extra(f[1] - b[1])),
+    b[2] - extra(b[2] - f[2]), b[3] + extra(f[3] - b[3])];
+}
+
+// The whole world, still, for when there's no plan: as large as fits from 58°S to 78°N (or as far
+// as the aircraft is).
+function fitWorld(el, mini, lat, W, H) {
+  const s = Math.min(-58, Math.floor((lat - 3) / 5) * 5), n = Math.max(78, Math.ceil((lat + 3) / 5) * 5);
+  const key = `world ${s} ${n}`;
+  if (el._fit === key) return;
+  const y = (la) => L.CRS.EPSG3857.latLngToPoint(L.latLng(la, 0), 0).y;  // of the world's 256 px at zoom 0
+  const top = y(n), bottom = y(s);
+  const zoom = Math.max(0, Math.log2(Math.min(W / 256, H / (bottom - top))));
+  mini.setView(L.CRS.EPSG3857.pointToLatLng(L.point(128, (top + bottom) / 2), 0), zoom, { animate: false });
+  el._fit = key;
+}
+
+// The route (plan, flown line, aircraft) drawn over that map, as an SVG the size of `el`.
+function drawRouteMap(el, { halo = false } = {}) {
+  const W = el.clientWidth, H = el.clientHeight;
+  if (!W || !H) return;
+  const mini = routeMapBase(el), over = el.lastElementChild;
+  // The loaded plan is always drawn, also while the flight in progress is not the one it was made for.
+  const fixes = currentPlan?.fixes?.length > 1 ? currentPlan.fixes.filter((f) => !isStep(f)) : null;
+  // Plan longitudes continuous from its origin; the flown line moved onto the same copy of the world.
+  const plan = [];
+  if (fixes) fixes.forEach((x, i) => { const prev = i ? plan[i - 1][1] : x.lon; plan.push([x.lat, x.lon + 360 * Math.round((prev - x.lon) / 360)]); });
+  const step = Math.max(1, Math.ceil(trailPts.length / 600));
+  let flown = trailPts.filter((_, i) => i % step === 0 || i === trailPts.length - 1).map((p) => [p[0], p[1], p[2], p[3]]);
+  const pos = own.shown || (lastSnapshot?.telemetry && { lat: lastSnapshot.telemetry.lat, lon: lastSnapshot.telemetry.lon, hdg: lastSnapshot.telemetry.heading });
+  let plane = null, spot = lastLanding && touchdownAt(trailPts, lastLanding.t);
+  if (pos) { const ref = flown.length ? flown[flown.length - 1][1] : pos.lon; plane = [pos.lat, pos.lon + 360 * Math.round((ref - pos.lon) / 360)]; }
+  if (plan.length && (flown.length || plane)) {
+    const ref = (flown[0] || plane)[1], sh = 360 * Math.round((plan[0][1] - ref) / 360);
+    if (spot) spot = [spot[0], spot[1] + sh];
+    flown = flown.map(([a, b, alt, gnd]) => [a, b + sh, alt, gnd]);
+    if (plane) plane = [plane[0], plane[1] + sh];
+  } else if (plane) {  // no plan: the aircraft on the middle copy of the world, its line with it
+    const sh = -360 * Math.round(plane[1] / 360);
+    if (spot) spot = [spot[0], spot[1] + sh];
+    flown = flown.map(([a, b, alt, gnd]) => [a, b + sh, alt, gnd]);
+    plane = [plane[0], plane[1] + sh];
+  }
+  const all = [...plan, ...flown, ...(plane ? [plane] : [])];
+  if (!all.length) {
+    fitWorld(el, mini, 0, W, H);
+    const mark = el.querySelector(".rm-mark");
+    mark.innerHTML = mark._html = "";
+    over.innerHTML = `<div class="rm-empty">Your aircraft shows here once the sim is connected.</div>`;
+    return;
+  }
+  if (!plan.length) fitWorld(el, mini, (plane || all[0])[0], W, H);
+  else {
+    const [s, n, w, e] = planView(plan, all), fit = [s, n, w, e].map((v) => v.toFixed(2)).join();
+    if (el._fit !== fit) {
+      const pad = Math.max(6, Math.round(Math.min(W, H) * 0.16));
+      mini.fitBounds([[s, w], [n, e]], { padding: [pad, pad], maxZoom: 11, animate: false });
+      el._fit = fit;
+    }
+  }
+  const P = ([la, lo]) => { const p = mini.latLngToContainerPoint([la, lo]); return [p.x, p.y]; };
+  const path = (pts) => pts.map((p, i) => { const [x, y] = P(p); return `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`; }).join("");
+  const ends = [];
+  if (plan.length) {
+    for (const [pt, ident, below] of [[plan[0], currentPlan.origin?.icao, true], [plan[plan.length - 1], currentPlan.destination?.icao, true]]) {
+      const [x, y] = P(pt);
+      ends.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="6" fill="#0D141B" stroke="#E6EDF3" stroke-width="2"/>
+        <text x="${x.toFixed(1)}" y="${(y + (below ? 26 : -14)).toFixed(1)}" fill="#E6EDF3" stroke="#0B1117" stroke-width="4" stroke-linejoin="round" paint-order="stroke" font-family="JetBrains Mono, monospace" font-size="14" font-weight="600" text-anchor="middle">${esc(ident || "")}</text>`);
+    }
+  }
+  let planeSvg = "";
+  if (plane) {
+    const [x, y] = P(plane);
+    planeSvg = `${halo ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="22" fill="none" style="stroke: var(--accent)" stroke-opacity="0.35" stroke-width="1.5"/>` : ""}
+      <g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${((pos.hdg || 0) - 90).toFixed(1)})"><path d="M13 0L-8 -9L-4 0L-8 9Z" fill="#E6EDF3" stroke="#0B1117" stroke-width="1.5" stroke-linejoin="round"/></g>`;
+  }
+  // Where it touched down, under the aircraft. Changed only when it has to be, so that pointing at
+  // it isn't interrupted each time the map is drawn.
+  const mark = el.querySelector(".rm-mark");
+  const [mx, my] = spot ? P(spot) : [0, 0];
+  const markHtml = spot ? `<div class="td-mark${mx > W - 160 ? " flip" : ""}" style="left: ${mx.toFixed(1)}px; top: ${my.toFixed(1)}px">${landingMark(lastLanding.vs, lastLanding.g)}</div>` : "";
+  if (mark._html !== markHtml) { mark.innerHTML = markHtml; mark._html = markHtml; }
+  over.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Route map">
+    ${plan.length ? `<path d="${path(plan)}" fill="none" stroke="#0B1117" stroke-opacity="0.55" stroke-width="5"/>
+      <path d="${path(plan)}" fill="none" stroke="${PLAN_COLOR}" stroke-width="2.5" stroke-opacity="0.5"/>` : ""}
+    ${flown.length > 1 ? `<path d="${path(flown)}" fill="none" stroke="#0B1117" stroke-opacity="0.6" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>${altRuns(flown, path)}` : ""}
+    ${ends.join("")}${planeSvg}</svg>`;
+}
+
+function tile(label, value, sub = "", cls = "") {
+  return `<div class="tile"><span>${label}</span><b>${value}</b>${sub ? `<span class="sub ${cls}">${sub}</span>` : ""}</div>`;
+}
+
+function renderDashboard() {
+  if (view !== "dashboard") return;
+  const h = new Date().getHours();
+  $("dash-greeting").textContent = h >= 5 && h < 12 ? "Good morning" : h >= 12 && h < 18 ? "Good afternoon" : h >= 18 && h < 22 ? "Good evening" : "Good night";
+  $("dash-date").textContent = new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+
+  // Totals
+  const done = flightsCache.filter((f) => f.status !== "active");
+  const hours = done.reduce((a, f) => a + blockSecs(f), 0) / 3600;
+  const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime() / 1000;
+  const monthH = done.filter((f) => (flightStart(f) || 0) >= monthStart).reduce((a, f) => a + blockSecs(f), 0) / 3600;
+  const airports = new Set(done.flatMap((f) => [f.dep_ident, f.arr_ident]).filter(Boolean));
+  const nm = done.reduce((a, f) => a + (f.distance_nm || 0), 0);
+  const rates = done.map((f) => f.landing_vs_fpm).filter((v) => v != null);
+  const avg = (v) => v.reduce((a, x) => a + x, 0) / v.length;
+  const last10 = rates.slice(0, 10);
+  const tiles = tile("Total flight time", `${hours.toFixed(1)}<small> h</small>`, monthH ? `+${monthH.toFixed(1)} h this month` : "None yet this month", monthH ? "good" : "")
+    + tile("Flights logged", fmtInt(done.length), `${airports.size} airport${airports.size === 1 ? "" : "s"} visited`)
+    + tile("Distance flown", `${fmtInt(nm)}<small> nm</small>`, nm ? `≈ ${(nm / AROUND_EARTH_NM).toFixed(1)} × around the Earth` : "")
+    + tile("Avg touchdown rate", rates.length ? `${minus(Math.round(avg(rates)))}<small> fpm</small>` : "—",
+      rates.length > 1 ? `Last ${last10.length}: ${fpmText(avg(last10))}` : rates.length ? "" : "No landings yet",
+      rates.length > 1 ? { "lr-good": "good", "lr-ok": "warn", "lr-hard": "bad" }[lrClass(avg(last10))] : "");
+  if ($("dash-tiles").dataset.html !== tiles) { $("dash-tiles").innerHTML = tiles; $("dash-tiles").dataset.html = tiles; }
+
+  // The current flight
+  const L_ = liveInfo(), box = $("dash-active");
+  if (!L_) {
+    if (box.dataset.mode !== "empty") box.innerHTML = `<div class="af-empty">
+      <span class="ph-kicker accent idle"><i class="dot"></i>No flight in progress</span>
+      <h2>Ready when you are</h2>
+      <p>Start a flight in your sim: FSTrack starts logging as soon as you leave the gate. Import your SimBrief plan to see
+        the route, times and progress here.</p>
+      <div class="row wrap"><button class="btn" data-goto="plan" type="button">Flight plan</button>
+        <button class="btn primary" data-goto="map" type="button">Open live map</button></div></div>
+      <div id="da-map" class="routemap world"></div>`;
+    box.dataset.mode = "empty";
+    drawRouteMap($("da-map"));
+  } else {
+    if (box.dataset.mode !== "flight") {
+      box.dataset.mode = "flight";
+      box.innerHTML = `<div class="af-head"><div class="ph-text"><span class="ph-kicker accent" id="da-kicker"></span>
+          <h2 id="da-route"></h2><span class="ph-sub" id="da-sub"></span></div>
+        <div class="af-figs"><div><span>GS</span><b id="da-gs"></b></div><div><span>Remaining</span><b id="da-rem"></b></div>
+          <div><span>ETA</span><b id="da-eta"></b></div></div></div>
+        <div id="da-map" class="routemap"></div>
+        <div class="af-foot"><div class="bar"><i id="da-bar"></i></div>
+          <div class="row between"><span id="da-left"></span><span id="da-right"></span></div></div>`;
+    }
+    const { t, f, pr } = L_;
+    const st = stageLabel(L_.stage);
+    $("da-kicker").className = `ph-kicker accent ${st.cls}`;
+    $("da-kicker").innerHTML = `<i class="dot"></i>${esc(st.text)}`;
+    $("da-route").textContent = `${L_.dep || "····"} → ${L_.arr || "····"}`;
+    $("da-sub").textContent = [L_.aircraft, t?.registration, L_.callsign, t && !t.on_ground ? flText(t.alt_ft) : ""].filter(Boolean).join(" · ");
+    $("da-gs").textContent = t ? `${fmtInt(t.ground_speed_kt)} kt` : "—";
+    $("da-rem").textContent = pr ? `${fmtInt(pr.to_go_nm)} nm` : "—";
+    $("da-eta").textContent = L_.eta ? zulu(L_.eta) : "—";
+    $("da-bar").style.width = `${((L_.frac ?? 0) * 100).toFixed(1)}%`;
+    $("da-left").textContent = L_.start ? `${f.block_off ? "Off block" : "Departed"} ${zulu(L_.start)}${L_.elapsed != null ? ` · ${fmtMins(L_.elapsed / 60)} elapsed` : ""}` : "Not departed yet";
+    $("da-right").textContent = L_.frac != null ? `${Math.round(L_.frac * 100)}% complete` : `${fmtInt(f.distance_nm)} nm flown`;
+    $("da-map").classList.toggle("world", !(currentPlan?.fixes?.length > 1));
+    drawRouteMap($("da-map"));
+  }
+
+  // Recent flights
+  const recent = flightsCache.slice(0, 6);
+  const html = recent.length ? recent.map((f) => `<button type="button" data-id="${f.id}">
+      <span class="r">${esc(f.dep_ident || "????")} → ${esc(f.arr_ident || "????")}</span><span class="x">${ratingChip(f)}</span>
+      <span class="m">${shortDate(flightStart(f))} · ${esc(f.aircraft || "Unknown")}</span>
+      <span class="m x">${blockSecs(f) ? fmtDur(blockSecs(f)) : "—"} · ${fmtInt(f.distance_nm)} nm</span></button>`).join("")
+    : `<p class="empty-note">Your flights will show here.</p>`;
+  if ($("dash-recent").dataset.html !== html) { $("dash-recent").innerHTML = html; $("dash-recent").dataset.html = html; }
+}
+$("dash-recent").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-id]");
+  if (b) showFlight(+b.dataset.id);
+});
+$("dash-open-map").addEventListener("click", () => setView("map"));
+$("dash-import").addEventListener("click", () => { setView("plan"); $("sb-import").click(); });
+
+function renderLive() {
+  const L_ = liveInfo(), s = lastSnapshot;
+  const t = s?.telemetry, f = s?.flight;
+  const val = (v, unit) => (v == null ? "—" : `${v}${unit ? `<small> ${unit}</small>` : ""}`);
+  $("lf-alt").innerHTML = val(t && fmtInt(t.alt_ft), "ft");
+  $("lf-vs").innerHTML = val(t && `${t.vs_fpm > 50 ? "+" : ""}${minus(fmtInt(Math.round(t.vs_fpm / 10) * 10))}`, "fpm");
+  $("lf-ias").innerHTML = val(t && fmtInt(t.ias_kt), "kt");
+  $("lf-gs").innerHTML = val(t && fmtInt(t.ground_speed_kt), "kt");
+  $("lf-hdg").innerHTML = val(t && `${String(Math.round(t.heading) % 360).padStart(3, "0")}°`);
+  $("lf-agl").innerHTML = val(t && fmtInt(t.on_ground ? 0 : t.agl_ft), "ft");
+  $("lf-pos").textContent = t ? `${Math.abs(t.lat).toFixed(2)}°${t.lat >= 0 ? "N" : "S"} ${Math.abs(t.lon).toFixed(2)}°${t.lon >= 0 ? "E" : "W"}` : "";
+
+  const st = stageLabel(L_ ? L_.stage : 0);
+  $("lf-kicker").className = `ph-kicker accent ${L_ ? st.cls : "idle"}`;
+  $("lf-kicker").innerHTML = `<i class="dot"></i>${esc(L_ ? st.text : s?.connected ? "No flight" : "Sim not connected")}${L_?.elapsed != null ? ` · ${esc(fmtMins(L_.elapsed / 60))}` : ""}`;
+  $("lf-title").innerHTML = L_ ? `${esc(L_.dep || "····")} <span class="arrow">→</span> ${esc(L_.arr || "····")}` : "No flight in progress";
+  const names = L_?.planned && currentPlan ? [currentPlan.origin?.name, currentPlan.destination?.name].filter(Boolean).join(" → ") : "";
+  $("lf-sub").textContent = L_ ? [names, L_.aircraft, t?.registration, L_.callsign, s.sim].filter(Boolean).join(" · ")
+    : "FSTrack starts a flight as soon as you leave the gate.";
+  $("lf-ofp").classList.toggle("hidden", !(L_?.planned && currentPlan?.has_ofp));
+
+  // Figures beside the instruments
+  const pr = L_?.pr, rows = [];
+  if (pr) {
+    rows.push(["Next fix", `${esc(pr.next.ident)} · ${fmtInt(pr.next.dist_nm)} nm`]);
+    rows.push(["Distance remaining", `${fmtInt(pr.to_go_nm)} nm`]);
+    if (pr.tod_nm != null) rows.push(["Top of descent", `in ${fmtInt(pr.tod_nm)} nm`, "warn"]);
+  }
+  if (f?.flight_id) rows.push(["Flown", `${fmtInt(f.distance_nm)} nm`]);
+  if (t?.fuel_kg != null) rows.push(["Fuel on board", fmtWeight(t.fuel_kg)]);
+  if (f?.landing_vs_fpm != null) rows.push(["Landing", landingHtml(f.landing_vs_fpm, f.landing_g)]);
+  if (L_?.eta) rows.push(["Estimated arrival", zulu(L_.eta), "accent"]);
+  if (!rows.length) rows.push(["Max altitude", f?.max_alt_ft ? `${fmtInt(f.max_alt_ft)} ft` : "—"]);
+  $("lf-kv").innerHTML = rows.map(([k, v, c]) => `<div><span>${k}</span><span class="${c || ""}">${v}</span></div>`).join("");
+  $("lf-next").textContent = pr ? `Next ${pr.next.ident} · ${fmtInt(pr.next.dist_nm)} nm` : "";
+  $("lf-next").classList.toggle("hidden", !pr);
+
+  // Flight phases, with the time each started (or should)
+  const stage = L_ ? L_.stage : -1;
+  const max = f?.max_alt_ft || 0;
+  let cruiseAt = null, descentAt = null;
+  if (stage >= 4 && max) {
+    for (const p of trailPts) if (p[4] >= (f.takeoff || 0) && p[2] >= max - 1000) { cruiseAt ??= p[4]; if (stage >= 5) descentAt = p[4]; }
+  }
+  const todEta = pr?.tod_nm != null && t?.ground_speed_kt > 50 ? t.timestamp + (pr.tod_nm / t.ground_speed_kt) * 3600 : null;
+  const times = [null, f?.block_off, f?.takeoff, f?.takeoff, cruiseAt, descentAt, f?.landing];
+  const expected = [null, null, null, null, null, todEta, L_?.eta];
+  // One bar, filled to where the flight is: through the stages, and partway through the one it's
+  // in by time when the next one's start is known (cruise until the expected top of descent, say).
+  const nowT = t?.timestamp || Date.now() / 1000, last = STAGES.length - 1;
+  let frac = 0;
+  if (stage > 0 && stage < last) {
+    const from = times[stage], to = times[stage + 1] || expected[stage + 1];
+    frac = from && to && to > from ? Math.min(0.95, Math.max(0, (nowT - from) / (to - from))) : 0.3;
+  }
+  const fill = stage < 0 ? 0 : Math.min(1, (stage + frac) / last) * 100;
+  const stops = STAGES.map((name, i) => {
+    const cls = i < stage || (i === last && stage === last) ? "done" : i === stage ? "now" : "";
+    const when = i === stage && i !== 0 && i !== last ? "Now" : times[i] ? zulu(times[i]) : i > stage && expected[i] ? `~${zulu(expected[i])}` : "—";
+    return `<li class="${cls}" style="left: ${((i / last) * 100).toFixed(2)}%"><b></b><span>${name}</span><small>${when}</small></li>`;
+  }).join("");
+  $("lf-phases").innerHTML = `<div class="pb-rail"><i style="width: ${fill.toFixed(2)}%"></i></div><ol class="pb-stops">${stops}</ol>`;
+
+  // Vertical profile: flown against planned, by distance
+  renderLiveProfile(L_);
+
+  // Events, newest first
+  const evs = (s?.events || []).map((e) => ({ t: e.t, text: eventText(e.event) })).filter((e) => e.text).reverse().slice(0, 8);
+  $("lf-events").innerHTML = evs.length ? evs.map((e) => `<div><span>${zulu(e.t)}</span><span>${esc(e.text)}</span></div>`).join("")
+    : `<p class="none">Block off, takeoff, landing and block on show here as they happen.</p>`;
+
+  drawRouteMap($("lf-route"), { halo: true });
+}
+$("lf-ofp").addEventListener("click", () => openOfp("api/plan/ofp"));
+
+function renderLiveProfile(L_) {
+  const el = $("lf-profile"), W = el.clientWidth || 600, H = 150;
+  // Flown: altitude against distance along the line.
+  const step = Math.max(1, Math.ceil(trailPts.length / 500));
+  const flown = [];
+  let dist = 0;
+  for (let i = 0; i < trailPts.length; i++) {
+    if (i) dist += distNm({ lat: trailPts[i - 1][0], lon: trailPts[i - 1][1] }, { lat: trailPts[i][0], lon: trailPts[i][1] });
+    if (i % step === 0 || i === trailPts.length - 1) flown.push([dist, trailPts[i][2] ?? 0]);
+  }
+  // Planned: the plan's altitudes at its fixes, when the plan is this flight's.
+  const fixes = L_?.planned && currentPlan?.fixes ? currentPlan.fixes : [];
+  const plan = [];
+  fixes.forEach((x, i) => {
+    const end = i === 0 || i === fixes.length - 1;
+    const alt = end ? (i ? currentPlan.destination?.elev_ft : currentPlan.origin?.elev_ft) ?? 0 : x.alt_ft;
+    if (alt != null && x.cum_nm != null) plan.push([x.cum_nm, alt]);
+  });
+  $("lf-prof-note").textContent = plan.length > 1 ? "Flown vs planned" : "Flown";
+  if (flown.length < 2 && plan.length < 2) {
+    el.innerHTML = `<p class="muted small" style="margin:0">The profile draws as you fly.</p>`;
+    return;
+  }
+  const maxX = Math.max(1, plan.length ? plan[plan.length - 1][0] : 0, dist);
+  const maxY = Math.max(1000, ...flown.map((p) => p[1]), ...plan.map((p) => p[1])) * 1.12;
+  const P = ([x, y]) => `${((x / maxX) * W).toFixed(1)},${(H - 8 - (y / maxY) * (H - 16)).toFixed(1)}`;
+  const last = flown[flown.length - 1];
+  const top = Math.max(...flown.map((p) => p[1]), ...plan.map((p) => p[1]), 0);
+  el.innerHTML = `<svg class="profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Altitude profile">
+      <path d="M0 ${H * 0.27}H${W}M0 ${H * 0.57}H${W}M0 ${H * 0.87}H${W}" stroke="#1C2630" stroke-width="1"/>
+      ${plan.length > 1 ? `<polyline points="${plan.map(P).join(" ")}" fill="none" stroke="#3A4A5A" stroke-width="2" stroke-dasharray="6 6"/>` : ""}
+      ${flown.length > 1 ? `<polyline points="${flown.map(P).join(" ")}" fill="none" style="stroke: var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>` : ""}
+      ${last ? `<circle cx="${P(last).split(",")[0]}" cy="${P(last).split(",")[1]}" r="5" fill="#E6EDF3"/>` : ""}
+    </svg>
+    <div class="prof-axis"><span>${esc(L_?.dep || "")}</span><span>${top ? flText(top) : ""}</span><span>${esc(L_?.arr || "")}</span></div>`;
 }
 
 // ----------------------------------------------------------------- update
@@ -733,6 +1701,179 @@ $("version").addEventListener("click", async () => {
   else showToast(u.error || `You're up to date (v${u.current})`);
 });
 
+// ------------------------------------------------------------- SayIntentions.AI
+// While a SayIntentions flight runs on this PC: its radio transcript, clearances, ATIS and the
+// frequencies to use (Live flight page), and the airports' frequencies and your gate (map).
+// FSTrack's server talks to SayIntentions; asked every 5 s while one of those views is open.
+let si = null;
+let siCommsKey = "", siMapKey = "";
+const siLayer = L.layerGroup();
+addOverlay(siLayer, "SayIntentions frequencies", true);
+const SI_FREQ_ORDER = ["ATIS", "DEL", "CLD", "GND", "TWR", "APP", "DEP", "CTR"];
+const siRank = (t) => { const i = SI_FREQ_ORDER.indexOf(String(t || "").toUpperCase()); return i < 0 ? 99 : i; };
+const siFreq = (f) => { const n = parseFloat(f); return Number.isFinite(n) ? n.toFixed(3) : String(f || ""); };
+
+async function pollSI() {
+  if (STANDALONE || document.hidden || (view !== "live" && view !== "map")) return;
+  try {
+    const r = await fetch("api/sayintentions");
+    if (!r.ok) return;
+    si = await r.json();
+  } catch { return; }
+  renderSI();
+}
+setInterval(pollSI, 5000);
+
+function siHere() {
+  return (si?.airspace?.frequencies || []).filter((f) => f.here).sort((a, b) => siRank(a.type) - siRank(b.type));
+}
+
+function renderSI() {
+  const on = !!si?.running, fl = si?.flight || {};
+  $("si-section").classList.toggle("hidden", !on);
+  const here = siHere();
+  $("si-chip").classList.toggle("hidden", !(on && here.length));
+  if (here.length) $("si-chip").innerHTML = `<span>${esc(here[0].callsign || here[0].type)}</span><b>${esc(siFreq(here[0].freq))}</b>`;
+  renderSIMap(on ? si : null);
+  if (!on) return;
+
+  // The transcript, oldest first, kept scrolled to the newest unless you've scrolled up.
+  const box = $("si-comms"), comms = si.comms || [];
+  const key = `${si.transcript}|${si.comms_error}|${comms.length ? comms[comms.length - 1].id : ""}`;
+  if (key !== siCommsKey) {
+    siCommsKey = key;
+    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.innerHTML = !si.transcript
+      ? `<p class="muted">Add your SayIntentions developer key in <button class="linkbtn" data-goto="settings" type="button">Settings</button>
+          to see the radio transcript, ATIS and frequencies here, and to send ACARS messages.</p>`
+      : (si.comms_error ? `<p class="err">${esc(si.comms_error)}</p>` : "")
+        + (comms.length ? comms.map((c) => `<div class="si-msg${c.acars ? " acars" : ""}">
+            <div class="si-meta"><span class="mono">${c.t ? esc(String(c.t).slice(11, 16)) + "Z" : ""}</span>
+              ${esc(c.station || "")}${c.freq ? ` · <span class="mono">${esc(siFreq(c.freq))}</span>` : ""}${c.acars ? ` <i>ACARS</i>` : ""}</div>
+            ${c.pilot ? `<p class="you">${esc(c.pilot)}</p>` : ""}${c.atc ? `<p class="atc">${esc(c.atc)}</p>` : ""}</div>`).join("")
+          : `<p class="muted">Nothing said on the radio yet.</p>`);
+    if (atEnd) box.scrollTop = box.scrollHeight;
+  }
+  $("si-acars").classList.toggle("hidden", !si.transcript);
+
+  // What ATC has given you
+  const rows = [];
+  const add = (k, v, cls = "") => { if (v) rows.push(`<div><span>${k}</span><span class="${cls}">${esc(v)}</span></div>`); };
+  add("Callsign", fl.callsign);
+  if (si.squawk?.assigned) {
+    const ok = si.squawk.matches !== false;
+    rows.push(`<div><span>Squawk</span><span class="${ok ? "" : "warn"}">${esc(si.squawk.assigned)}${ok ? "" : ` (set ${esc(si.squawk.code || "—")})`}</span></div>`);
+  }
+  add("SID", fl.sid); add("STAR", fl.star);
+  add("Departure runway", fl.dep_runway); add("Arrival runway", fl.arr_runway || fl.runway);
+  add("Gate", fl.gate);
+  add("Cleared for takeoff", fl.cleared_for_takeoff ? `Runway ${fl.cleared_for_takeoff}` : "", "good");
+  add("Cleared to land", fl.cleared_for_landing ? `Runway ${fl.cleared_for_landing}` : "", "good");
+  $("si-clear").innerHTML = rows.join("") || `<p class="muted">No clearance yet.</p>`;
+
+  // Frequencies where you are: the one for your altitude first
+  const near = [...here, ...(si.airspace?.frequencies || []).filter((f) => !f.here)].slice(0, 6);
+  $("si-freqs").innerHTML = near.length ? `<h3 class="si-h">Frequencies</h3>${near.map((f) => `<div class="si-freq${f.here ? " here" : ""}">
+      <b>${esc(siFreq(f.freq))}</b><span>${esc(f.callsign || f.type)}</span></div>`).join("")}` : "";
+
+  // ATIS for your airports
+  $("si-atis").innerHTML = Object.entries(si.airports || {}).filter(([, a]) => a.atis || a.metar).map(([code, a]) => {
+    const wind = a.wind_dir != null && a.wind_kt != null ? ` · wind ${pad(Math.round(a.wind_dir) % 360).padStart(3, "0")}/${Math.round(a.wind_kt)}` : "";
+    return `<details class="si-atis"><summary><b>${esc(code)}</b> ATIS${a.active_runway ? ` · runway ${esc(a.active_runway)}` : ""}${wind}</summary>
+      ${a.atis ? `<p>${esc(a.atis)}</p>` : ""}${a.metar ? `<p class="mono small">${esc(a.metar)}</p>` : ""}${a.taf ? `<p class="mono small muted">${esc(a.taf)}</p>` : ""}</details>`;
+  }).join("");
+}
+
+// On the map: each of your airports' frequencies beside it, and the gate ATC gave you.
+function renderSIMap(s) {
+  const airports = Object.entries(s?.airports || {}).filter(([, a]) => a.lat != null && a.comms?.length);
+  const fl = s?.flight || {};
+  const key = JSON.stringify([airports.map(([c, a]) => [c, a.comms]), fl.gate, fl.gate_lat, fl.gate_lon]);
+  if (key === siMapKey) return;
+  siMapKey = key;
+  siLayer.clearLayers();
+  for (const [code, a] of airports) {
+    const lines = a.comms.slice().sort((x, y) => siRank(x.type) - siRank(y.type)).slice(0, 6)
+      .map((c) => `<span>${esc(c.type || c.callsign)}</span><b>${esc(siFreq(c.freq))}</b>`).join("");
+    L.circleMarker([a.lat, a.lon], { radius: 0, opacity: 0, fillOpacity: 0, interactive: false })
+      .bindTooltip(`<div class="si-label-head">${esc(code)}</div><div class="si-label-grid">${lines}</div>`,
+        { permanent: true, direction: "left", offset: [-14, 0], className: "si-label" })
+      .addTo(siLayer);
+  }
+  if (fl.gate && fl.gate_lat != null && fl.gate_lon != null) {
+    L.circleMarker([fl.gate_lat, fl.gate_lon], { radius: 6, color: "#0b1220", weight: 2, fillColor: "#4ADE80", fillOpacity: 1 })
+      .bindTooltip(`Gate ${esc(fl.gate)}`, { permanent: true, direction: "right", offset: [8, 0], className: "wpt-label step" })
+      .addTo(siLayer);
+  }
+}
+
+$("si-acars").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("si-acars-text").value.trim();
+  if (!text) return;
+  const r = await fetch("api/sayintentions/acars", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) })
+    .catch(() => null);
+  const d = r ? await r.json().catch(() => ({})) : {};
+  if (!r?.ok) { showToast(d.detail || "Couldn't send the message"); return; }
+  $("si-acars-text").value = "";
+  showToast("ACARS message sent");
+  setTimeout(pollSI, 2500);
+});
+$("si-wilco").addEventListener("click", async () => {
+  const r = await fetch("api/sayintentions/wilco", { method: "POST" }).catch(() => null);
+  const d = r ? await r.json().catch(() => ({})) : {};
+  if (!r?.ok) { showToast(d.detail || "SayIntentions didn't answer"); return; }
+  showToast(d.accepted ? `Contact ${d.station || "the next controller"}${d.frequency ? ` on ${siFreq(d.frequency)}` : ""}` : d.message || "No frequency change to accept");
+});
+
+// ---------------------------------------------------- import from other trackers
+// A CSV or JSON export from another tracker (Volanta, Little Navmap, a spreadsheet...): the server
+// says what it found, which is shown before anything is added.
+const IMPORT_COLS = { dep: "Departure", arr: "Arrival", start: "Off block", end: "On block", date: "Date", duration: "Duration",
+  aircraft: "Aircraft", registration: "Registration", callsign: "Callsign", distance: "Distance", landing: "Landing rate", sim: "Simulator" };
+let importFile = null;
+$("lb-import").addEventListener("click", () => { $("lb-import-file").value = ""; $("lb-import-file").click(); });
+$("lb-import-file").addEventListener("change", async () => {
+  const file = $("lb-import-file").files[0];
+  if (!file) return;
+  if (file.size > 30e6) { showToast("That file is too big to import"); return; }
+  importFile = { name: file.name, text: await file.text() };
+  const r = await fetch("api/import/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(importFile) })
+    .catch(() => null);
+  const d = r ? await r.json().catch(() => ({})) : {};
+  if (!r?.ok) { showToast(d.detail || "Couldn't read that file"); return; }
+  const n = (x) => `${fmtInt(x)} flight${x === 1 ? "" : "s"}`;
+  $("import-text").innerHTML = d.new
+    ? `<b>${n(d.new)}</b> to add from ${esc(importFile.name)}${d.found > d.new ? `, ${n(d.found - d.new)} already in your logbook` : ""}${
+      d.skipped ? `, ${fmtInt(d.skipped)} row${d.skipped === 1 ? "" : "s"} without an airport or date left out` : ""}.${
+      d.new > d.complete ? ` ${n(d.new - d.complete)} without both airports or an end time will be logged as incomplete${
+        settings.logbook_keep === "complete" ? " (and not added: you keep only completed flights)" : ""}.` : ""}`
+    : `Nothing new in ${esc(importFile.name)}: ${d.found ? "every flight in it is already in your logbook" : "no flights found"}.`;
+  $("import-sample").innerHTML = d.sample?.length ? `<table class="ftable"><thead><tr><th>Date</th><th>Route</th><th>Aircraft</th>
+    <th class="num">Block</th><th class="num">Distance</th><th class="num">Touchdown</th></tr></thead><tbody>${d.sample.map((f) => `<tr>
+      <td>${shortDate(f.block_off)}</td><td class="route">${esc(f.dep_ident || "????")} → ${esc(f.arr_ident || "????")}</td>
+      <td>${esc(f.aircraft || "—")}${f.registration ? ` <span class="muted">${esc(f.registration)}</span>` : ""}</td>
+      <td class="num">${f.block_on ? fmtDur(f.block_on - f.block_off) : "—"}</td>
+      <td class="num">${f.distance_nm != null ? `${fmtInt(f.distance_nm)} nm` : "—"}</td>
+      <td class="num">${f.landing_vs_fpm != null ? `${minus(f.landing_vs_fpm)} fpm` : "—"}</td></tr>`).join("")}</tbody></table>` : "";
+  $("import-cols").textContent = d.new ? `Read from the columns: ${Object.entries(d.columns).filter(([k]) => IMPORT_COLS[k])
+    .map(([k, c]) => `${IMPORT_COLS[k]} ← ${c}`).join(" · ")}` : "";
+  $("import-ok").classList.toggle("hidden", !d.new);
+  $("import-modal").classList.remove("hidden");
+});
+$("import-cancel").addEventListener("click", () => $("import-modal").classList.add("hidden"));
+$("import-ok").addEventListener("click", async () => {
+  $("import-ok").disabled = true;
+  const r = await fetch("api/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(importFile) })
+    .catch(() => null);
+  $("import-ok").disabled = false;
+  const d = r ? await r.json().catch(() => ({})) : {};
+  if (!r?.ok) { showToast(d.detail || "Couldn't import the flights"); return; }
+  $("import-modal").classList.add("hidden");
+  showToast(`Added ${fmtInt(d.added)} flight${d.added === 1 ? "" : "s"} to your logbook`);
+  loadLogbook();
+});
+
 // --------------------------------------------------------------- settings
 let settings = { simbrief_user: "", weight_unit: null };
 const weightUnit = () => settings.weight_unit || currentPlan?.units || "kg";
@@ -748,7 +1889,61 @@ async function loadSettings() {
   $("set-weight").value = settings.weight_unit || "";
   $("set-vatsim-record").checked = settings.vatsim_record !== false;
   $("set-version").textContent = pageVersion ? `v${pageVersion}` : "";
+  document.querySelectorAll('input[name="logbook-keep"]').forEach((r) => (r.checked = r.value === (settings.logbook_keep || "all")));
+  loadSISettings();
+  loadCleanup();
 }
+// Settings → Logbook: which flights are saved (applies as soon as it's picked), and removing
+// the flights already logged that aren't complete.
+document.querySelectorAll('input[name="logbook-keep"]').forEach((r) => r.addEventListener("change", async () => {
+  const r2 = await fetch("api/settings", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ logbook_keep: r.value }),
+  }).catch(() => null);
+  if (!r2?.ok) { showToast("Couldn't save settings"); loadSettings(); return; }
+  settings = await r2.json();
+  showToast(r.value === "complete" ? "Only completed flights will be saved" : "All flights will be saved");
+}));
+// Settings → SayIntentions.AI: whether one of its flights is running, and the developer key.
+async function loadSISettings() {
+  if (STANDALONE) return;
+  $("si-key-remove").classList.toggle("hidden", !settings.sayintentions_key_set);
+  $("si-key").placeholder = settings.sayintentions_key_set ? "Developer key saved (paste a new one to replace it)" : "Developer key";
+  let s = null;
+  try { s = await (await fetch("api/sayintentions")).json(); } catch { /* offline */ }
+  $("si-set-status").textContent = s?.running
+    ? `SayIntentions flight running${s.flight?.callsign ? ` (${s.flight.callsign})` : ""}.${s.transcript ? s.comms_error ? ` ${s.comms_error}.` : " Transcript, ATIS and frequencies on." : ""}`
+    : "No SayIntentions flight running on this PC right now.";
+}
+async function saveSIKey(value) {
+  const r = await fetch("api/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sayintentions_dev_key: value }) }).catch(() => null);
+  if (!r?.ok) { showToast("Couldn't save settings"); return; }
+  settings = await r.json();
+  $("si-key").value = "";
+  showToast(value ? "Developer key saved" : "Developer key removed");
+  loadSISettings();
+}
+$("si-key-form").addEventListener("submit", (e) => { e.preventDefault(); if ($("si-key").value.trim()) saveSIKey($("si-key").value.trim()); });
+$("si-key-remove").addEventListener("click", () => saveSIKey(""));
+
+async function loadCleanup() {
+  if (STANDALONE) return;
+  let n = 0;
+  try { n = (await (await fetch("api/flights/not-complete")).json()).count || 0; } catch { /* offline */ }
+  $("lb-clean").classList.toggle("hidden", !n);
+  $("lb-clean-text").textContent = `${n} flight${n === 1 ? "" : "s"} in your logbook ${n === 1 ? "isn't" : "aren't"} complete (an airport shown as ???? or ended early).`;
+  $("lb-clean-btn").dataset.n = n;
+}
+$("lb-clean-btn").addEventListener("click", async () => {
+  const n = +$("lb-clean-btn").dataset.n || 0;
+  if (!await askConfirm(`Remove ${n} flight${n === 1 ? "" : "s"} that ${n === 1 ? "isn't" : "aren't"} complete from the logbook? This can't be undone.`, "Remove")) return;
+  const r = await fetch("api/flights/not-complete", { method: "DELETE" }).catch(() => null);
+  if (!r?.ok) { showToast("Couldn't remove the flights"); return; }
+  const { deleted } = await r.json();
+  showToast(`Removed ${deleted} flight${deleted === 1 ? "" : "s"}`);
+  loadCleanup();
+  loadLogbook();
+});
 $("settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const r = await fetch("api/settings", {
@@ -835,6 +2030,8 @@ let currentPlan = null;
 let loadedPlanId = null;
 const planLayer = L.layerGroup().addTo(map);
 const PLAN_COLOR = "#e879f9";
+const STEP_COLOR = "#4ADE80";  // top of climb and descent: green, opposite magenta
+const isStep = (f) => f.ident === "TOC" || f.ident === "TOD";
 
 map.on("zoomend", () => map.getContainer().classList.toggle("hide-wpt", map.getZoom() < 7));
 map.getContainer().classList.add("hide-wpt");
@@ -858,8 +2055,17 @@ function drawRoute(fixes, layer, { labels }) {
 }
 
 function drawRouteCopy(fixes, pts, layer, labels) {
-  L.polyline(pts, { color: PLAN_COLOR, weight: 2.5, opacity: 0.85, dashArray: "8 6", interactive: false }).addTo(layer);
+  // Top of climb and descent aren't waypoints: the line runs straight past them, each marked by
+  // a green dot where it falls.
+  L.polyline(pts.filter((_, i) => !isStep(fixes[i])), { color: PLAN_COLOR, weight: 3, opacity: 0.45, interactive: false }).addTo(layer);
   fixes.forEach((f, i) => {
+    if (isStep(f)) {
+      L.circleMarker(pts[i], { radius: 4.5, color: "#0b1220", weight: 1.5, fillColor: STEP_COLOR, fillOpacity: 1 })
+        .bindTooltip(f.ident === "TOC" ? "T/C" : "T/D", labels
+          ? { permanent: true, direction: "right", offset: [6, 0], className: "wpt-label step" } : {})
+        .addTo(layer);
+      return;
+    }
     const end = i === 0 || i === fixes.length - 1;
     const m = L.circleMarker(pts[i], {
       radius: end ? 5 : 3.5, color: PLAN_COLOR, weight: 2, fillColor: "#0b1220", fillOpacity: 1,
@@ -977,7 +2183,7 @@ function renderPlanView(fit) {
   airportCard("apt-arr", "Arrival", p.destination);
   if (fit) {
     const b = L.latLngBounds(p.fixes.map((f) => [f.lat, f.lon]));
-    if (b.isValid()) map.fitBounds(b, { paddingTopLeft: [460, 40], paddingBottomRight: [40, 40] });
+    if (b.isValid()) map.fitBounds(b, { paddingTopLeft: [520, 48], paddingBottomRight: [90, 48] });
   }
 }
 
@@ -1064,8 +2270,6 @@ function renderProgress(pr) {
   $("p-dest").textContent = `${fmtInt(pr.to_go_nm)} nm${when(pr.dest_eta)}`;
   $("p-tod-row").classList.toggle("hidden", pr.tod_nm == null);
   $("p-tod").textContent = pr.tod_nm != null ? `in ${fmtInt(pr.tod_nm)} nm` : "";
-  $("p-off").classList.toggle("hidden", !pr.off_route);
-  $("p-off").textContent = `Off route · ${pr.xtk_nm} nm`;
 }
 
 // The line between departure and arrival on the flight card, with the aircraft on it as far
@@ -1082,10 +2286,10 @@ function renderTrackBar(f, pr, planned) {
   $("fc-plane").style.left = pct;
 }
 
-// UTC clock in the header ("1432Z"): the time pilots and ATC work in.
+// UTC clock ("14:32Z"), in the sidebar and on the map: the time pilots and ATC work in.
 function tickUtc() {
   const d = new Date();
-  $("utc").textContent = `${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}Z`;
+  $("utc").textContent = $("mapchip-utc").textContent = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}Z`;
 }
 tickUtc();
 setInterval(tickUtc, 5000);
@@ -1423,15 +2627,17 @@ trafficCanvas.getPane().firstChild?.style.setProperty("pointer-events", "none");
 // while an aircraft is selected.
 let trafficSel = null;
 map.on("click", (e) => {
-  const h = view === "live" ? trafficCanvas.nearest(e.layerPoint) : null;
+  const h = view === "map" ? trafficCanvas.nearest(e.layerPoint) : null;
   if (!h) { closeTrafficCard(); return; }
   trafficSel = { id: h.a.id, kind: h.style.kind, color: h.style.color };
+  $("tc-plan").classList.add("hidden");
   fillTrafficCard(h.a, trafficSel);
   $("trafficcard").classList.remove("hidden");
   $("trafficcard").scrollTop = 0;
   drawSelectedRoute(h.a);
 });
 function closeTrafficCard() {
+  $("tc-plan").classList.add("hidden");
   if (!trafficSel) return;
   trafficSel = null;
   selRouteLayer.clearLayers();
@@ -1439,6 +2645,7 @@ function closeTrafficCard() {
   renderLegend();
 }
 $("tc-close").addEventListener("click", closeTrafficCard);
+$("tc-plan").addEventListener("click", () => $("tc-plan").classList.toggle("open"));  // the whole route
 
 // ------------------------------------------------- selected aircraft's route
 // Behind it (solid, coloured by altitude): where it has actually flown, recorded by the server
@@ -1536,7 +2743,11 @@ async function drawSelectedRoute(a) {
   sel.builtAt = Date.now();
   const trail = fetch(`api/trail/${encodeURIComponent(sel.id)}`)
     .then((r) => (r.ok ? r.json() : { points: [] })).then((d) => d.points).catch(() => []);
-  const [dep, arr, points] = await Promise.all([airportPos(a.departure), airportPos(a.arrival), trail]);
+  // A VATSIM pilot's filed route, placed from its waypoints (FSTrack's server works them out).
+  const filed = sel.kind === "vatsim" && a.callsign
+    ? fetch(`api/vatsim/route/${encodeURIComponent(a.callsign)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+    : Promise.resolve(null);
+  const [dep, arr, points, plan] = await Promise.all([airportPos(a.departure), airportPos(a.arrival), trail, filed]);
   sel.building = false;
   if (trafficSel !== sel) return;  // closed, or another aircraft picked, while we waited
   // VATSIM pilots are drawn a little in the past: leave out the trail they haven't reached yet.
@@ -1573,11 +2784,36 @@ async function drawSelectedRoute(a) {
   sel.fixedLine = new AltLine(selRouteLayer, flown, sel.scale);
   sel.fixedLine.set(sel.fixed);
   sel.behindLine = new AltLine(selRouteLayer, flown, sel.scale);
-  sel.aheadLine = arr ? L.polyline([], { ...line, color: "#cbd5e1", weight: 2, opacity: 0.6, dashArray: "6 6" }).addTo(selRouteLayer) : null;
+  const planPts = drawFiledRoute(plan, sel.last || a);
+  // Without a filed route that could be placed: a straight dashed line on to the arrival airport.
+  sel.aheadLine = arr && !planPts ? L.polyline([], { ...line, color: "#cbd5e1", weight: 2, opacity: 0.6, dashArray: "6 6" }).addTo(selRouteLayer) : null;
   sel.depMarker = dep ? apMarker(dep) : null;
   sel.arrMarker = arr ? apMarker(arr) : null;
   updateSelectedRoute(sel.last || a);
   if (!hadKey) renderLegend();
+}
+
+// The route a VATSIM pilot filed, as a thin solid line through its waypoints (named once zoomed
+// in, like your own plan's), with the route text on the card. Returns the points, or null when
+// there's nothing to draw.
+function drawFiledRoute(plan, a) {
+  const box = $("tc-plan");
+  box.textContent = plan?.route || "";
+  box.classList.toggle("hidden", !plan?.route);
+  const fixes = plan?.points || [];
+  if (fixes.length < 3 && !(fixes.length === 2 && plan.route)) return null;
+  const pts = [];
+  fixes.forEach((f, i) => { const prev = i ? pts[i - 1][1] : f.lon; pts.push([f.lat, f.lon + 360 * Math.round((prev - f.lon) / 360)]); });
+  const shift = 360 * Math.round((a.lon - pts[0][1]) / 360);
+  for (const p of pts) p[1] += shift;
+  L.polyline(pts, { pane: "selroute", color: "#cbd5e1", weight: 2, opacity: 0.6, interactive: false }).addTo(selRouteLayer);
+  fixes.forEach((f, i) => {
+    if (i === 0 || i === fixes.length - 1) return;  // the airports have their own markers
+    L.circleMarker(pts[i], { pane: "selroute", radius: 2.5, color: "#cbd5e1", weight: 1.5, fillColor: "#0b1220", fillOpacity: 1, interactive: false })
+      .bindTooltip(esc(f.ident), { permanent: true, direction: "right", offset: [5, 0], className: "wpt-label other" })
+      .addTo(selRouteLayer);
+  });
+  return pts;
 }
 
 // Move the line's newest end to where the aircraft is drawn now. Cheap: runs on every frame.
@@ -1642,7 +2878,7 @@ function updateSelectedRoute(a) {
   showIf(sel.arrMarker, sel.arr && !arrived);
   if (sel.arr && !arrived) {
     const ahead = greatCircle(here, [sel.arr.lat, sel.arr.lon]);
-    sel.aheadLine.setLatLngs(ahead);
+    sel.aheadLine?.setLatLngs(ahead);
     sel.arrMarker.setLatLng(ahead[ahead.length - 1]);  // at the longitude the line ends at, past ±180 if it crosses
   }
 }
@@ -2199,6 +3435,30 @@ window.addEventListener("pywebviewready", () => {
   document.body.classList.add("desktop-app");
   $("set-datadir").classList.remove("hidden");
 });
+
+// ------------------------------------------------------------ appearance
+// The accent colour (Settings): kept on this device, applied by a script in the page's head.
+const ACCENT_KEY = "fstrack.accent";
+function markAccent() {
+  const cur = (localStorage.getItem(ACCENT_KEY) || "#5CC8F0").toUpperCase();
+  document.querySelectorAll("#accent-pick button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.accent === cur)));
+}
+$("accent-pick").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-accent]");
+  if (!b) return;
+  localStorage.setItem(ACCENT_KEY, b.dataset.accent);
+  document.documentElement.style.setProperty("--accent", b.dataset.accent);
+  markAccent();
+  renderPages(true);
+});
+markAccent();
+
+// The page last open (a phone starts on the map; without a PC only the map, plan and settings work).
+{
+  const saved = localStorage.getItem(PAGE_KEY);
+  const allowed = STANDALONE ? ["map", "plan", "settings"] : VIEWS.filter((v) => v !== "logflight");
+  setView(allowed.includes(saved) ? saved : STANDALONE || IN_APP ? "map" : "dashboard");
+}
 
 loadSettings();
 if (STANDALONE) {

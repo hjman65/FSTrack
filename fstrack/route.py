@@ -43,6 +43,12 @@ def progress(fixes: list[dict], lat: float, lon: float, gs_kt: float, now: float
         t, xtk = _project(lat, lon, fixes[i], fixes[i + 1])
         if best is None or xtk < best[2] - 0.01:
             best = (i, t, xtk)
+    # Well away from the route (vectors, a shortcut, a hold, flying your own way) the nearest leg
+    # can be anywhere: stay on the current one rather than jumping ahead to it, so progress
+    # carries on from where you left the route once you're back on it.
+    if best[0] > start_leg + 1 and best[2] > OFF_ROUTE_NM and start_leg < len(fixes) - 1:
+        t, xtk = _project(lat, lon, fixes[start_leg], fixes[start_leg + 1])
+        best = (start_leg, t, xtk)
     leg, t, xtk = best
     a, b = fixes[leg], fixes[leg + 1]
     along = a["cum_nm"] + t * (b["cum_nm"] - a["cum_nm"])

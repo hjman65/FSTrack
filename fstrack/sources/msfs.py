@@ -63,6 +63,7 @@ class MSFSSource(SimSource):
         self.sm = None
         self.requests: dict[str, object] = {}
         self.aircraft = ""
+        self.registration = ""
         self.failed_reads = 0
         self.no_data_since: float | None = None
         self.traffic_reader: MSFSTraffic | None = None
@@ -79,6 +80,7 @@ class MSFSSource(SimSource):
             return False
         self.requests = {k: Request(d, self.sm, _time=FAST.get(k, self.cache_ms)) for k, d in SIMVARS.items()}
         self.aircraft = self._read_aircraft()
+        self.registration = self._read_registration()
         self.failed_reads = 0
         self.no_data_since: float | None = None
         try:
@@ -113,6 +115,17 @@ class MSFSSource(SimSource):
             if raw:
                 return raw
         return ""
+
+    def _read_registration(self) -> str:
+        """The tail number: MSFS's ATC ID, which each livery sets (aircraft.cfg atc_id)."""
+        try:
+            raw = Request((b"ATC ID", b"String"), self.sm, _time=60_000).value
+        except Exception:  # noqa: BLE001 - optional
+            return ""
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "ignore")
+        raw = (raw or "").strip("\x00 ").strip()
+        return "" if raw.startswith("TT:") else raw.upper()
 
     def read(self) -> Telemetry | None:
         if self.sm is None:
@@ -155,6 +168,7 @@ class MSFSSource(SimSource):
             engines_running=(v["eng_running"] >= 0.5) if "eng_running" in v else None,
             fuel_kg=v.get("fuel_kg"),
             aircraft=self.aircraft,
+            registration=self.registration,
             g_force=v.get("g"),
             # 0 until the first touchdown of the session; the sign varies, so make it a sink rate.
             touchdown_vs_fpm=-abs(v["td_vs"]) if v.get("td_vs") else None,

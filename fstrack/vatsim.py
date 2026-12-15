@@ -148,6 +148,16 @@ def _pilot(p: dict) -> dict | None:
     }
 
 
+def _plan(fp: dict) -> dict:
+    return {
+        "departure": (fp.get("departure") or "").strip().upper(),
+        "arrival": (fp.get("arrival") or "").strip().upper(),
+        "route": " ".join(str(fp.get("route") or "").split())[:2000],
+        "rules": {"I": "IFR", "V": "VFR"}.get(fp.get("flight_rules") or "", ""),
+        "altitude": str(fp.get("altitude") or ""),
+    }
+
+
 FACILITIES = {1: "FSS", 2: "DEL", 3: "GND", 4: "TWR", 5: "APP", 6: "CTR"}  # 0 = observer
 UNUSED_FREQ = "199.998"  # what VATSIM shows for a position that isn't on a frequency
 
@@ -187,6 +197,7 @@ class Vatsim:
         self._clock = clock
         self._lock = threading.Lock()  # one fetch at a time; other requests wait for its result
         self._pilots: list[dict] = []
+        self._plans: dict[str, dict] = {}  # callsign -> filed flight plan (route text and airports)
         self._atc: list[dict] = []
         self._updated: str | None = None
         self._fetched_at = float("-inf")
@@ -221,6 +232,8 @@ class Vatsim:
                     self._fetched_at = self._clock()
                     return
                 pilots = [p for p in map(_pilot, data.get("pilots") or []) if p]
+                plans = {p.get("callsign"): _plan(p["flight_plan"]) for p in data.get("pilots") or []
+                         if isinstance(p, dict) and p.get("callsign") and isinstance(p.get("flight_plan"), dict)}
                 atc = [c for c in (_controller(c) for c in data.get("controllers") or []) if c]
                 atc += [c for c in (_controller(c, atis=True) for c in data.get("atis") or []) if c]
                 updated = (data.get("general") or {}).get("update_timestamp")
@@ -238,7 +251,7 @@ class Vatsim:
             for p in pilots:
                 o = old.get(p["id"])
                 p["prev"] = (_sample(o) if o["reported"] != p["reported"] else o["prev"]) if o else None
-            self._pilots, self._atc, self._updated = pilots, atc, updated
+            self._pilots, self._atc, self._updated, self._plans = pilots, atc, updated, plans
             self._fetched_at, self._error, self._last_modified = self._clock(), None, last_modified
             now = self._clock()
             self.trails.update((p["id"], p["lat"], p["lon"], p["reported"] or now, p["on_ground"], p["heading"],
@@ -309,6 +322,11 @@ class Vatsim:
         if first[2] - last[2] > JOIN_GAP_S or haversine_nm(last[0], last[1], first[0], first[1]) > JOIN_JUMP_NM:
             return own  # not the same flight
         return earlier + own
+
+    def flight_plan(self, callsign: str) -> dict | None:
+        """The flight plan a pilot filed, as of the latest feed (fetching it if it's old)."""
+        self._refresh()
+        return self._plans.get(callsign)
 
     def atc(self) -> tuple[str | None, list[dict]]:
         """(feed timestamp, every online controller and ATIS station)."""

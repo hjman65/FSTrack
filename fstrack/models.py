@@ -30,6 +30,8 @@ class Telemetry:
     engines_running: bool | None = None  # None when the sim does not report it
     fuel_kg: float | None = None  # total fuel on board, None when unknown
     aircraft: str = ""
+    # The aircraft's registration (tail number), as the livery or the sim's settings give it.
+    registration: str = ""
     # Highest normal load factor (G) since the previous sample, or the current one when the
     # source can't see between samples. None when the sim doesn't report it.
     g_force: float | None = None

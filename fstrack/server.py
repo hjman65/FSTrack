@@ -16,16 +16,29 @@ from .airports import AirportDB
 from .diagrams import DiagramError, DiagramStore
 from .logbook import Logbook
 from .phone import TOKEN_COOKIE, PairError, PhoneServer
-from .plan import PlanManager, Settings
+from .plan import PlanManager, Settings, public_settings
 from .service import TrackerService
 from .taxi import TaxiRoutes
 from .updater import Updater
+from . import importer
+from .navdata import NavData
+from .sayintentions import SayIntentions
 from .vatsim import Vatsim, VatsimError
 from .vatsim_atc import AirspaceData, VatsimATC
 from .weather import Weather, WeatherError
 
 STATIC = Path(__file__).parent / "static"
 LIVE_INTERVAL_S = 0.25
+
+
+class PageFiles(StaticFiles):
+    """The page's files, checked for a newer version on every load (unchanged ones aren't sent
+    again), so a browser never runs the page from before an update."""
+
+    def file_response(self, *args, **kwargs) -> Response:
+        r = super().file_response(*args, **kwargs)
+        r.headers["Cache-Control"] = "no-cache"
+        return r
 
 
 # The OFP comes from SimBrief: show it, but never let it run scripts or load anything.
@@ -45,11 +58,24 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
                plans: PlanManager | None = None, settings: Settings | None = None,
                airports: AirportDB | None = None, weather: Weather | None = None,
                diagrams: DiagramStore | None = None, vatsim: Vatsim | None = None,
-               vatsim_atc: VatsimATC | None = None, phone: PhoneServer | None = None) -> FastAPI:
+               vatsim_atc: VatsimATC | None = None, phone: PhoneServer | None = None,
+               navdata: NavData | None = None, sayintentions: SayIntentions | None = None) -> FastAPI:
     updater = updater or Updater()
     weather = weather or Weather()
     vatsim = vatsim or Vatsim()
     vatsim_atc = vatsim_atc or VatsimATC(vatsim, AirspaceData(None))  # no data dir: kept in memory only
+    navdata = navdata or NavData(airports.dir if airports is not None else None)
+    def _si_position():
+        t = service.latest
+        return (t.lat, t.lon, t.alt_ft) if t is not None else None
+
+    def _si_airport(code: str):
+        a = airports.get(code) if airports is not None else None
+        return (a.lat, a.lon) if a else None
+
+    sayintentions = sayintentions or SayIntentions(
+        dev_key=lambda: settings.get().get("sayintentions_dev_key", "") if settings is not None else "",
+        position=_si_position, airport=_si_airport)
     # Trails on the ground follow the taxiways (needs airport diagrams).
     taxi = TaxiRoutes(airports, diagrams) if airports is not None and diagrams is not None else None
 
@@ -68,7 +94,7 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
 
     @app.get("/")
     def index() -> FileResponse:
-        return FileResponse(STATIC / "index.html")
+        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/status")
     def status() -> dict:
@@ -140,17 +166,39 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
                 "paired": ph.access.check(token) is not None}
 
     # ------------------------------------------------------------ settings
+    @app.get("/api/sayintentions")
+    async def sayintentions_status() -> dict:
+        return await asyncio.to_thread(sayintentions.status)
+
+    @app.post("/api/sayintentions/acars")
+    async def sayintentions_acars(body: dict) -> dict:
+        try:
+            return await asyncio.to_thread(sayintentions.send_acars, body.get("text", ""), body.get("kind", "telex"))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, "SayIntentions didn't take the message") from exc
+
+    @app.post("/api/sayintentions/wilco")
+    async def sayintentions_wilco() -> dict:
+        try:
+            return await asyncio.to_thread(sayintentions.accept_handoff)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, "SayIntentions didn't answer") from exc
+
     @app.get("/api/settings")
     def get_settings() -> dict:
         if settings is None:
             raise HTTPException(404, "settings unavailable")
-        return settings.get()
+        return public_settings(settings.get())
 
     @app.put("/api/settings")
     def put_settings(body: dict) -> dict:
         if settings is None:
             raise HTTPException(404, "settings unavailable")
-        return settings.update(body)
+        return public_settings(settings.update(body))
 
     # ----------------------------------------------------------- SimBrief
     def _plans() -> PlanManager:
@@ -249,6 +297,25 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
             return taxi.apply(pts) if taxi else pts
         return {"points": await asyncio.to_thread(get)}
 
+    @app.get("/api/vatsim/route/{callsign}")
+    async def vatsim_route(callsign: str) -> dict:
+        """A pilot's filed route as points on the map, from their departure to their arrival."""
+        def get() -> dict:
+            fp = vatsim.flight_plan(callsign)
+            if fp is None:
+                raise HTTPException(404, "no flight plan")
+            def airport(code: str) -> dict | None:
+                a = airports.get(code) if airports is not None and code else None
+                return {"ident": a.ident, "lat": a.lat, "lon": a.lon} if a else None
+
+            dep, arr = airport(fp["departure"]), airport(fp["arrival"])
+            out = navdata.route(fp["route"], dep, arr) if fp["route"] else {"points": [], "unplaced": [], "source": ""}
+            return {"callsign": callsign, **fp, **out}
+        try:
+            return await asyncio.to_thread(get)
+        except VatsimError as exc:
+            raise HTTPException(503, str(exc)) from exc
+
     @app.get("/api/vatsim/atc")
     async def vatsim_controllers() -> dict:
         try:
@@ -276,6 +343,44 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     @app.get("/api/flights")
     def flights() -> list[dict]:
         return logbook.list_flights()
+
+    # Flights from other trackers' exports: previewed first, then added.
+    def _import_parse(body: dict) -> dict:
+        text, name = body.get("text"), str(body.get("name") or "")[:120]
+        if not isinstance(text, str) or not text.strip():
+            raise HTTPException(400, "The file is empty.")
+        if len(text) > 30_000_000:
+            raise HTTPException(413, "That file is too big to import.")
+        try:
+            return importer.parse(text, airports, source=name)
+        except importer.ImportFileError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/api/import/preview")
+    async def import_preview(body: dict) -> dict:
+        def run() -> dict:
+            got = _import_parse(body)
+            existing = logbook.list_flights(limit=1_000_000)
+            new = [f for f in got["flights"] if not importer.already_logged(f, existing)]
+            return {"found": len(got["flights"]), "new": len(new), "complete": sum(f["status"] == "complete" for f in new),
+                    "skipped": got["skipped"], "columns": got["columns"], "sample": new[:6]}
+        return await asyncio.to_thread(run)
+
+    @app.post("/api/import")
+    async def import_flights(body: dict) -> dict:
+        def run() -> dict:
+            got = _import_parse(body)
+            only = settings is not None and settings.get().get("logbook_keep") == "complete"
+            return {**importer.save(got["flights"], logbook, only_complete=only), "skipped": got["skipped"]}
+        return await asyncio.to_thread(run)
+
+    @app.get("/api/flights/not-complete")
+    def not_complete() -> dict:
+        return {"count": logbook.count_not_complete()}
+
+    @app.delete("/api/flights/not-complete")
+    def delete_not_complete() -> dict:
+        return {"deleted": logbook.delete_not_complete()}
 
     @app.get("/api/flights/{flight_id}")
     def flight(flight_id: int) -> dict:
@@ -317,5 +422,5 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
         except (WebSocketDisconnect, RuntimeError):
             pass
 
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/static", PageFiles(directory=STATIC), name="static")
     return app

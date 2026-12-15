@@ -15,8 +15,18 @@ log = logging.getLogger(__name__)
 
 # weight_unit None: follow the plan's units. vatsim_record: keep recording VATSIM pilots' trails
 # while FSTrack runs, even with the VATSIM layer off (see Vatsim.record_in_background).
-DEFAULT_SETTINGS = {"simbrief_user": "", "weight_unit": None, "vatsim_record": True}
+# logbook_keep: "all" keeps every flight; "complete" keeps only flights flown from one airport to
+# another (block off to block on, both airports known) and drops the rest when they end.
+DEFAULT_SETTINGS = {"simbrief_user": "", "weight_unit": None, "vatsim_record": True, "logbook_keep": "all",
+                    "sayintentions_dev_key": ""}
 ORIGIN_MATCH_NM = 5.0
+
+
+def public_settings(s: dict) -> dict:
+    """Settings as pages see them: the SayIntentions developer key only as whether there is one."""
+    s = dict(s)
+    s["sayintentions_key_set"] = bool(s.pop("sayintentions_dev_key", ""))
+    return s
 
 
 class Settings:
@@ -43,6 +53,10 @@ class Settings:
             clean["weight_unit"] = changes["weight_unit"] if changes["weight_unit"] in ("kg", "lb") else None
         if "vatsim_record" in changes:
             clean["vatsim_record"] = bool(changes["vatsim_record"])
+        if "sayintentions_dev_key" in changes:
+            clean["sayintentions_dev_key"] = "".join(str(changes["sayintentions_dev_key"] or "").split())[:200]
+        if "logbook_keep" in changes:
+            clean["logbook_keep"] = "complete" if changes["logbook_keep"] == "complete" else "all"
         with self.lock:
             self.data.update(clean)
             self.path.parent.mkdir(parents=True, exist_ok=True)

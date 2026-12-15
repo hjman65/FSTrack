@@ -43,12 +43,13 @@ MIGRATIONS = {
     "fuel_off_kg": "REAL",
     "fuel_on_kg": "REAL",
     "landing_g": "REAL",
+    "registration": "TEXT",
 }
 
 FLIGHT_FIELDS = (
     "status sim aircraft dep_ident dep_name dep_lat dep_lon arr_ident arr_name arr_lat arr_lon "
     "block_off takeoff landing block_on distance_nm max_alt_ft landing_vs_fpm landings notes "
-    "plan_id callsign fuel_off_kg fuel_on_kg landing_g"
+    "plan_id callsign fuel_off_kg fuel_on_kg landing_g registration"
 ).split()
 
 
@@ -133,6 +134,21 @@ class Logbook:
             cur = self.db.execute("DELETE FROM flights WHERE id = ?", (flight_id,))
             self.db.commit()
             return cur.rowcount > 0
+
+    # Ended without being flown from one known airport to another: shown with "????" for the
+    # airport FSTrack couldn't name, or marked incomplete. The flight in progress is never one.
+    NOT_COMPLETE = "status != 'active' AND (status != 'complete' OR dep_ident IS NULL OR arr_ident IS NULL)"
+
+    def count_not_complete(self) -> int:
+        with self.lock:
+            return self.db.execute(f"SELECT COUNT(*) FROM flights WHERE {self.NOT_COMPLETE}").fetchone()[0]
+
+    def delete_not_complete(self) -> int:
+        """Remove every flight that isn't complete (see NOT_COMPLETE). Returns how many went."""
+        with self.lock:
+            cur = self.db.execute(f"DELETE FROM flights WHERE {self.NOT_COMPLETE}")
+            self.db.commit()
+            return cur.rowcount
 
     def list_flights(self, limit: int = 500) -> list[dict]:
         with self.lock:

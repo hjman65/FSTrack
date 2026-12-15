@@ -1,3 +1,3 @@
 """FSTrack: live moving map and automatic logbook for flight simulators."""
 
-__version__ = "0.12.6"
+__version__ = "0.13.0"

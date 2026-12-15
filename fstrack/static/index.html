@@ -4,43 +4,70 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FSTrack</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='%2338bdf8' d='M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z'/></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235CC8F0' stroke-width='1.8' stroke-linejoin='round'><path d='M2 16l20-6-20-6 4 6-4 6z'/></svg>">
+  <link rel="preload" href="static/vendor/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="static/vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="static/style.css">
+  <script>
+    // The accent colour picked in Settings, before anything is drawn (no flash of the default).
+    try { const a = localStorage.getItem("fstrack.accent"); if (a) document.documentElement.style.setProperty("--accent", a); } catch {}
+  </script>
 </head>
-<body data-view="live">
-  <header>
+<body data-view="map">
+  <!-- Sidebar (on a phone: a top bar, with the tabs along the bottom) -->
+  <aside id="sidebar">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg></span>
-      <span class="brand-name">FS<span>Track</span></span>
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 16l20-6-20-6 4 6-4 6z"/></svg>
+      <span class="brand-name">FSTrack</span>
     </div>
-    <nav>
-      <button class="tab active" data-view="live">Live</button>
-      <button class="tab" data-view="plan">Flight plan</button>
-      <button class="tab" data-view="logbook">Logbook</button>
-      <button class="tab" data-view="settings">Settings</button>
+    <nav aria-label="Main">
+      <button class="tab" data-view="dashboard">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        <span><span class="long">Dashboard</span><span class="short">Home</span></span></button>
+      <button class="tab" data-view="live">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
+        <span><span class="long">Live flight</span><span class="short">Live</span></span><i class="live-dot hidden" id="live-dot"></i></button>
+      <button class="tab" data-view="map">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3z"/></svg>
+        <span><span class="long">Live map</span><span class="short">Map</span></span></button>
+      <button class="tab" data-view="plan">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="19" r="2"/><circle cx="18.5" cy="5" r="2"/><path d="M7.5 19h9a3.5 3.5 0 000-7h-9a3.5 3.5 0 010-7h9"/></svg>
+        <span><span class="long">Flight plan</span><span class="short">Plan</span></span></button>
+      <button class="tab" data-view="logbook">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h11a3 3 0 013 3v13H7a3 3 0 01-3-3V4z"/><path d="M8 8h6M8 12h6"/></svg>
+        <span>Logbook</span></button>
+      <button class="tab" data-view="hangar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18M5 20V9l7-5 7 5v11"/><path d="M9 20v-6h6v6"/></svg>
+        <span>Hangar</span></button>
+      <button class="tab" data-view="settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>
+        <span>Settings</span></button>
     </nav>
-    <button id="update-chip" class="chip update hidden" title="A new version of FSTrack is available">Update available</button>
-    <div id="conn" class="pill off"><i></i><span>Connecting…</span></div>
-    <div id="utc" class="utc" title="Time now in UTC (Zulu)"></div>
-    <button id="version" class="version" title="Check for updates"></button>
-  </header>
+    <div class="side-status">
+      <span class="ss-label sim-only">Simulator</span>
+      <div id="conn" class="pill off"><i></i><span>Connecting…</span></div>
+      <span id="conn-sub" class="ss-sub sim-only"></span>
+      <button id="update-chip" class="chip update hidden" title="A new version of FSTrack is available">Update available</button>
+      <div class="ss-foot"><span id="utc" class="utc" title="Time now in UTC (Zulu)"></span>
+        <button id="version" class="version" title="Check for updates"></button></div>
+    </div>
+  </aside>
+  <button id="nav-handle" class="nav-handle" type="button" aria-label="Open menu" aria-expanded="false"><span></span></button>
 
   <main>
     <div id="map"></div>
 
-    <!-- Live view -->
-    <section id="live" class="view">
+    <!-- ============================================================ MAP VIEWS -->
+    <!-- Live map: your flight card, with the card of an aircraft you clicked stacked under it -->
+    <section id="v-map" class="view mapui">
       <div id="livecards" class="livecards">
       <div id="flightcard" class="card fc">
         <div class="fc-top">
           <span id="phase" class="phase idle">No flight</span>
-          <button id="follow" class="chip on" title="Keep the map centred on the aircraft">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="7.5"/></svg>Follow</button>
-        </div>
-        <div class="fc-tabs" role="tablist">
-          <button class="fc-tab active" role="tab" data-pane="flight">Flight</button>
-          <button class="fc-tab" role="tab" data-pane="inst">Instruments</button>
+          <div class="fc-tabs" role="tablist">
+            <button class="fc-tab active" role="tab" data-pane="flight">Flight</button>
+            <button class="fc-tab" role="tab" data-pane="inst">Instruments</button>
+          </div>
         </div>
 
         <div id="fc-pane-flight" class="fc-pane">
@@ -64,14 +91,13 @@
         </div>
         <div id="fc-track" class="fc-track hidden" aria-hidden="true">
           <div class="fc-rail"><i id="fc-fill"></i></div>
-          <svg id="fc-plane" viewBox="0 0 24 24"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>
+          <svg id="fc-plane" class="fc-plane" viewBox="0 0 24 24"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>
         </div>
 
         <div id="progress" class="progress-box hidden">
           <div class="row between"><span class="muted">Next fix</span><span id="p-next"></span></div>
           <div class="row between"><span class="muted">To go</span><span id="p-dest"></span></div>
           <div class="row between" id="p-tod-row"><span class="muted">Top of descent</span><span id="p-tod"></span></div>
-          <div id="p-off" class="offroute hidden">Off route</div>
         </div>
         </div>
 
@@ -94,11 +120,11 @@
       </div>
 
       <!-- The aircraft you clicked on the map, under your own flight card -->
-      <div id="trafficcard" class="card fc hidden">
+      <div id="trafficcard" class="card fc tc hidden">
         <div class="fc-top">
           <span id="tc-src" class="phase"></span>
-          <button id="tc-close" class="chip" title="Close (or click an empty part of the map)">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>Close</button>
+          <button id="tc-close" class="iconbtn" title="Close (or click an empty part of the map)" aria-label="Close">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
         <div class="fc-id"><span id="tc-callsign" class="callsign"></span><span id="tc-type" class="actype"></span></div>
         <div id="tc-sub" class="fc-note"></div>
@@ -112,6 +138,7 @@
             <div id="tc-arr-n" class="fc-note"></div>
           </div>
         </div>
+        <div id="tc-plan" class="tc-plan hidden" title="Filed route"></div>
         <div id="tc-track" class="fc-track hidden" aria-hidden="true">
           <div class="fc-rail"><i id="tc-fill"></i></div>
           <svg id="tc-plane" class="fc-plane" viewBox="0 0 24 24"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>
@@ -125,69 +152,284 @@
       </div>
     </section>
 
-    <!-- Flight plan view -->
-    <section id="plan" class="view hidden">
+    <!-- Flight plan: the panel on the left, the route on the map -->
+    <section id="v-plan" class="view mapui hidden">
       <div class="card panel">
-        <div class="row between">
+        <div class="panel-head">
           <h2>Flight plan</h2>
-          <div class="row">
-            <button id="plan-clear" class="btn danger hidden" title="Remove the loaded flight plan">Remove plan</button>
-            <button id="sb-new" class="btn" title="Open SimBrief's planner, pre-filled with where you are">New on SimBrief</button>
+          <div class="row wrap">
             <button id="sb-import" class="btn primary">Import from SimBrief</button>
+            <button id="sb-new" class="btn" title="Open SimBrief's planner, pre-filled with where you are">New on SimBrief</button>
+            <button id="plan-clear" class="btn danger hidden" title="Remove the loaded flight plan">Remove</button>
           </div>
         </div>
         <div id="plan-body" class="scroll"></div>
       </div>
     </section>
 
-    <!-- Logbook view -->
-    <section id="logbook" class="view hidden">
-      <div class="card panel">
-        <div class="row between">
-          <h2>Logbook</h2>
-          <span id="totals" class="muted"></span>
-        </div>
-        <div id="flights" class="flights"></div>
-      </div>
-      <div id="detail" class="card panel detail hidden"></div>
+    <!-- A logbook flight on the map, with its details -->
+    <section id="v-logflight" class="view mapui hidden">
+      <div id="detail" class="card panel detail"></div>
     </section>
 
-    <!-- Settings view -->
-    <section id="settings" class="view hidden">
-      <div class="card panel settings">
-        <h2>Settings</h2>
-        <form id="settings-form">
-          <label>SimBrief username or Pilot ID
-            <input id="set-simbrief" type="text" autocomplete="off" maxlength="64" placeholder="e.g. jsmith or 123456">
-            <small class="muted">Find your Pilot ID on simbrief.com under Account Settings. FSTrack only reads your latest flight plan.</small>
-          </label>
-          <label>Weight units
-            <select id="set-weight">
-              <option value="">Same as my SimBrief plan</option>
-              <option value="kg">Kilograms (kg)</option>
-              <option value="lb">Pounds (lb)</option>
-            </select>
-          </label>
-          <label class="pc-only"><span class="toggle"><input id="set-vatsim-record" type="checkbox"> Record VATSIM flight paths in the background</span>
-            <small class="muted">VATSIM doesn't keep where pilots have flown, so FSTrack records it while it runs, even with the
-              VATSIM layer off. Clicking a pilot then shows their whole path since takeoff. Downloads about 20 MB an hour.</small>
-          </label>
-          <div class="row"><button class="btn primary" type="submit">Save</button><span id="set-saved" class="muted"></span></div>
-        </form>
-        <div id="app-section" class="hidden">
-          <hr>
-          <h3>Phone app</h3>
+    <!-- Map controls -->
+    <div class="mapbar mapui-only">
+      <div id="si-chip" class="mapchip si-chip hidden" title="SayIntentions: the frequency for where you are"></div>
+      <div id="mapchip" class="mapchip" title="Simulator · time now in UTC"><i></i><span id="mapchip-sim"></span><b id="mapchip-utc"></b></div>
+      <button id="layers-btn" class="layers-btn" type="button" aria-expanded="false" aria-controls="layers-pop">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg>Layers</button>
+    </div>
+    <section id="layers-pop" class="layers-pop mapui-only hidden" aria-label="Map layers"></section>
+    <button id="follow" class="mapbtn on" type="button" title="Keep the map centred on your aircraft" aria-label="Follow my aircraft">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+
+    <!-- ============================================================ PAGES -->
+    <!-- Dashboard -->
+    <section id="v-dashboard" class="view page hidden">
+      <div class="page-inner">
+        <header class="page-head">
+          <div class="ph-text">
+            <span id="dash-date" class="ph-kicker"></span>
+            <h1 id="dash-greeting">Hello</h1>
+          </div>
+          <div class="row wrap">
+            <button id="dash-import" class="btn lg" type="button">Import flight plan</button>
+            <button id="dash-open-map" class="btn lg primary" type="button">Open live map</button>
+          </div>
+        </header>
+
+        <section aria-label="Totals" class="tiles" id="dash-tiles"></section>
+
+        <div class="cols">
+          <section aria-label="Current flight" class="panel-card flush grow2" id="dash-active"></section>
+          <section aria-label="Recent flights" class="panel-card grow1">
+            <div class="pc-head"><h2>Recent flights</h2><button class="linkbtn" data-goto="logbook" type="button">View logbook</button></div>
+            <div id="dash-recent" class="recent"></div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live flight -->
+    <section id="v-live" class="view page hidden">
+      <div class="page-inner">
+        <header class="page-head">
+          <div class="ph-text">
+            <span id="lf-kicker" class="ph-kicker accent"><i class="dot"></i><span>No flight</span></span>
+            <h1 id="lf-title">No flight in progress</h1>
+            <span id="lf-sub" class="ph-sub"></span>
+          </div>
+          <div class="row wrap">
+            <button id="lf-ofp" class="btn lg hidden" type="button">View OFP</button>
+            <button class="btn lg primary" data-goto="map" type="button">Show on map</button>
+          </div>
+        </header>
+
+        <div class="cols">
+          <section aria-label="Route" class="panel-card flush mapcard grow3">
+            <div id="lf-route" class="routemap tall"></div>
+            <div class="mapcard-chips"><span id="lf-pos" class="mchip"></span><span id="lf-next" class="mchip hidden"></span></div>
+          </section>
+          <section aria-label="Instruments" class="grow1 inst-col">
+            <div class="inst-grid">
+              <div class="inst"><span>Altitude</span><b id="lf-alt">—</b></div>
+              <div class="inst"><span>Vert speed</span><b id="lf-vs">—</b></div>
+              <div class="inst"><span>IAS</span><b id="lf-ias">—</b></div>
+              <div class="inst"><span>Ground speed</span><b id="lf-gs">—</b></div>
+              <div class="inst"><span>Heading</span><b id="lf-hdg">—</b></div>
+              <div class="inst"><span>Above ground</span><b id="lf-agl">—</b></div>
+            </div>
+            <div class="panel-card kvlist" id="lf-kv"></div>
+          </section>
+        </div>
+
+        <section aria-label="Flight phase" class="panel-card">
+          <h2>Flight phase</h2>
+          <div class="hscroll"><div id="lf-phases" class="phasebar"></div></div>
+        </section>
+
+        <div class="cols">
+          <section aria-label="Vertical profile" class="panel-card grow2">
+            <div class="pc-head"><h2>Vertical profile</h2><span id="lf-prof-note" class="muted small">Flown</span></div>
+            <div id="lf-profile"></div>
+          </section>
+          <section aria-label="Events" class="panel-card grow1">
+            <h2>Events</h2>
+            <div id="lf-events" class="events"></div>
+          </section>
+        </div>
+
+        <!-- SayIntentions.AI: shown while one of its flights is running on this PC -->
+        <div id="si-section" class="cols hidden">
+          <section aria-label="Radio" class="panel-card grow2">
+            <div class="pc-head"><h2>Radio</h2><span class="muted small">SayIntentions.AI</span></div>
+            <div id="si-comms" class="si-comms"></div>
+            <form id="si-acars" class="si-acars hidden" autocomplete="off">
+              <input id="si-acars-text" type="text" maxlength="128" placeholder="ACARS message to ATC, e.g. REQUEST PDC">
+              <button class="btn" type="submit">Send</button>
+              <button id="si-wilco" class="btn" type="button" title="Accept the last datalink frequency change">WILCO</button>
+            </form>
+          </section>
+          <section aria-label="Clearance" class="panel-card grow1">
+            <h2>Clearance</h2>
+            <div id="si-clear" class="kvlist plain"></div>
+            <div id="si-freqs"></div>
+            <div id="si-atis"></div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- Logbook -->
+    <section id="v-logbook" class="view page hidden">
+      <div class="page-inner">
+        <header class="page-head">
+          <div class="ph-text">
+            <span id="totals" class="ph-kicker"></span>
+            <h1>Logbook</h1>
+          </div>
+          <button id="lb-import" class="btn lg pc-only" type="button">Import flights</button>
+          <input id="lb-import-file" type="file" accept=".csv,.json,.txt,.tsv" hidden>
+        </header>
+
+        <section aria-label="Filters" class="panel-card filters">
+          <label class="f-search">Search
+            <input id="lb-q" type="search" placeholder="ICAO, airport, aircraft or callsign" autocomplete="off"></label>
+          <label class="f-sel">Aircraft
+            <select id="lb-ac"><option value="">All aircraft</option></select></label>
+          <label class="f-sel">Simulator
+            <select id="lb-sim"><option value="">All simulators</option></select></label>
+          <div class="seg" role="group" aria-label="Period" id="lb-period">
+            <button type="button" data-days="7">7d</button><button type="button" data-days="30">30d</button><button type="button" data-days="365">1y</button><button type="button" data-days="0">All</button>
+          </div>
+        </section>
+
+        <div id="lb-summary" class="summary"></div>
+
+        <div class="cols">
+          <section aria-label="Hours by month" class="panel-card grow2">
+            <div class="pc-head"><h2>Hours by month</h2><span class="muted small">Last 6 months</span></div>
+            <div id="lb-months" class="bars"></div>
+          </section>
+          <section aria-label="Most flown aircraft" class="panel-card grow1">
+            <h2>Most flown</h2>
+            <div id="lb-most" class="most"></div>
+          </section>
+        </div>
+
+        <section aria-label="Flights" class="panel-card flush">
+          <div class="hscroll"><table class="ftable">
+            <thead><tr><th>Date</th><th>Route</th><th>Aircraft</th><th>Simulator</th><th class="num">Block</th>
+              <th class="num">Distance</th><th class="num">Touchdown</th><th>Landing</th></tr></thead>
+            <tbody id="flights"></tbody>
+          </table></div>
+          <div class="pager"><span id="lb-range"></span>
+            <div class="row"><button id="lb-prev" class="btn" type="button">Previous</button><button id="lb-next" class="btn" type="button">Next</button></div></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- Hangar: the aircraft you fly -->
+    <section id="v-hangar" class="view page hidden">
+      <div class="page-inner">
+        <div id="hangar-list" class="stack">
+          <header class="page-head">
+            <div class="ph-text"><span id="hg-kicker" class="ph-kicker"></span><h1>Hangar</h1></div>
+            <div class="seg" role="group" aria-label="Sort aircraft" id="hg-sort">
+              <button type="button" data-sort="hours">Most flown</button><button type="button" data-sort="recent">Recent</button><button type="button" data-sort="name">A–Z</button>
+            </div>
+          </header>
+          <div id="hg-grid" class="ac-grid"></div>
+        </div>
+        <div id="hangar-detail" class="stack hidden"></div>
+      </div>
+    </section>
+
+    <!-- Settings -->
+    <section id="v-settings" class="view page hidden">
+      <div class="page-inner narrow">
+        <header class="page-head"><div class="ph-text"><span class="ph-kicker">FSTrack <span id="set-version"></span></span><h1>Settings</h1></div></header>
+
+        <section class="panel-card settings">
+          <h2>Flight planning</h2>
+          <form id="settings-form">
+            <label>SimBrief username or Pilot ID
+              <input id="set-simbrief" type="text" autocomplete="off" maxlength="64" placeholder="e.g. jsmith or 123456">
+              <small class="muted">Find your Pilot ID on simbrief.com under Account Settings. FSTrack only reads your latest flight plan.</small>
+            </label>
+            <label>Weight units
+              <select id="set-weight">
+                <option value="">Same as my SimBrief plan</option>
+                <option value="kg">Kilograms (kg)</option>
+                <option value="lb">Pounds (lb)</option>
+              </select>
+            </label>
+            <label class="pc-only"><span class="toggle"><input id="set-vatsim-record" type="checkbox"> Record VATSIM flight paths in the background</span>
+              <small class="muted">VATSIM doesn't keep where pilots have flown, so FSTrack records it while it runs, even with the
+                VATSIM layer off. Clicking a pilot then shows their whole path since takeoff. Downloads about 20 MB an hour.</small>
+            </label>
+            <div class="row"><button class="btn primary" type="submit">Save</button><span id="set-saved" class="muted"></span></div>
+          </form>
+        </section>
+
+        <section class="panel-card settings pc-only">
+          <h2>Logbook</h2>
+          <div class="choices" role="radiogroup" aria-label="Which flights to save">
+            <label class="choice"><input type="radio" name="logbook-keep" value="all">
+              <span><b>Save all flights</b>
+                <small class="muted">Every flight is logged, even one started in the air, ended before landing, or flown
+                  to or from somewhere FSTrack can't name (shown as ????).</small></span></label>
+            <label class="choice"><input type="radio" name="logbook-keep" value="complete">
+              <span><b>Only save completed flights</b>
+                <small class="muted">Only flights from one airport to another are kept, block off to block on. Any other
+                  flight is dropped when it ends.</small></span></label>
+          </div>
+          <div id="lb-clean" class="row between wrap hidden">
+            <span id="lb-clean-text" class="muted small"></span>
+            <button id="lb-clean-btn" class="btn" type="button">Remove them</button>
+          </div>
+        </section>
+
+        <section class="panel-card settings pc-only">
+          <h2>SayIntentions.AI</h2>
+          <p id="si-set-status" class="muted small"></p>
+          <form id="si-key-form" class="row wrap" autocomplete="off">
+            <input id="si-key" type="password" placeholder="Developer key" style="flex: 1 1 260px" autocomplete="off">
+            <button class="btn" type="submit">Save key</button>
+            <button id="si-key-remove" class="btn hidden" type="button">Remove</button>
+          </form>
+          <p class="muted small">Your flight's details (route, runways, gate, clearances) show up by themselves while a
+            SayIntentions flight is running on this PC. The radio transcript, ATIS, frequencies and ACARS need a personal developer
+            key: request one on the <b>Developer Key</b> page of the SayIntentions pilot portal and paste it here. It stays on this
+            PC and is only sent to SayIntentions.</p>
+        </section>
+
+        <section class="panel-card settings">
+          <h2>Appearance</h2>
+          <div class="row wrap">
+            <span class="muted small" style="margin-right: 6px">Accent colour</span>
+            <div id="accent-pick" class="swatches" role="radiogroup" aria-label="Accent colour">
+              <button type="button" role="radio" data-accent="#5CC8F0" style="--c: #5CC8F0" aria-label="Sky"></button>
+              <button type="button" role="radio" data-accent="#F5B54A" style="--c: #F5B54A" aria-label="Amber"></button>
+              <button type="button" role="radio" data-accent="#7FE3B0" style="--c: #7FE3B0" aria-label="Mint"></button>
+              <button type="button" role="radio" data-accent="#B79CFF" style="--c: #B79CFF" aria-label="Lavender"></button>
+            </div>
+          </div>
+        </section>
+
+        <section id="app-section" class="panel-card settings hidden">
+          <h2>Phone app</h2>
           <p id="app-mode" class="muted small"></p>
-          <div class="row"><button id="app-connect" class="btn primary" type="button"></button>
+          <div class="row wrap"><button id="app-connect" class="btn primary" type="button"></button>
             <button id="app-alone" class="btn" type="button">Use without a PC</button></div>
           <div id="app-update-row" class="row between hidden" style="margin-top: 12px">
             <span>App <span id="app-version" class="mono"></span></span>
             <button id="app-update" class="btn" type="button">Check for app updates</button></div>
-        </div>
-        <div id="phone-section" class="hidden">
-          <hr>
+        </section>
+
+        <section id="phone-section" class="panel-card settings hidden">
           <div class="row between">
-            <h3>Android app</h3>
+            <h2>Android app</h2>
             <label class="toggle"><input id="phone-on" type="checkbox"> Allow phones</label>
           </div>
           <p class="muted small">Watch your flight on your Android phone over Wi&#8209;Fi.
@@ -202,20 +444,35 @@
             <div id="phone-error" class="err hidden"></div>
             <div id="phone-devices"></div>
           </div>
-        </div>
-        <hr>
-        <div class="row between"><span>FSTrack <span id="set-version"></span></span>
-          <div class="row">
-            <button id="set-datadir" class="btn hidden" type="button" title="Logbook, settings and log files">Open data folder</button>
-            <button id="set-check" class="btn" type="button">Check for updates</button>
-          </div></div>
+        </section>
+
+        <section class="panel-card settings">
+          <div class="row between wrap"><h2>About</h2>
+            <div class="row wrap">
+              <button id="set-datadir" class="btn hidden" type="button" title="Logbook, settings and log files">Open data folder</button>
+              <button id="set-check" class="btn" type="button">Check for updates</button>
+            </div></div>
+        </section>
       </div>
     </section>
 
+    <!-- ============================================================ OVERLAYS -->
     <div id="ofp-modal" class="modal hidden">
       <div class="modal-box">
-        <div class="row between"><h2>Flight plan (OFP)</h2><button id="ofp-close" class="btn">✕</button></div>
+        <div class="row between"><h2>Flight plan (OFP)</h2><button id="ofp-close" class="iconbtn" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
         <iframe id="ofp-frame" sandbox title="SimBrief OFP"></iframe>
+      </div>
+    </div>
+
+    <div id="import-modal" class="modal hidden">
+      <div class="modal-box import-box" role="dialog" aria-labelledby="import-title">
+        <h2 id="import-title">Import flights</h2>
+        <p id="import-text" class="muted"></p>
+        <div id="import-sample" class="hscroll"></div>
+        <p id="import-cols" class="muted small"></p>
+        <div class="row end"><button id="import-cancel" class="btn" type="button">Cancel</button>
+          <button id="import-ok" class="btn primary" type="button">Import</button></div>
       </div>
     </div>
 
@@ -239,8 +496,8 @@
     </div>
 
     <div id="toast" class="toast hidden"></div>
-    <div id="wx-legend" class="card legend hidden"></div>
-    <div id="map-status" class="mapstatus hidden"></div>
+    <div id="wx-legend" class="card legend mapui-only hidden"></div>
+    <div id="map-status" class="mapstatus mapui-only hidden"></div>
   </main>
 
   <script src="static/vendor/leaflet/leaflet.js"></script>

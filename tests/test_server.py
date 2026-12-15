@@ -82,3 +82,12 @@ def test_demo_sim_reports_traffic():
     found = src.traffic()
     assert len(found) == 3 and {a.type for a in found} == {"A321", "C172", "B39M"}
     assert all(0 <= a.heading < 360 for a in found)
+
+
+def test_remove_flights_that_are_not_complete():
+    client, fid = make_client()
+    with client:
+        # Only a complete flight is logged (and maybe the demo's live one, which never counts).
+        assert client.get("/api/flights/not-complete").json() == {"count": 0}
+        assert client.delete("/api/flights/not-complete").json() == {"deleted": 0}
+        assert client.get(f"/api/flights/{fid}").status_code == 200

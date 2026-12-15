@@ -49,6 +49,7 @@ class FlightTracker:
         self.logbook = logbook
         self.airports = airports
         self.plans = plans
+        self.settings = getattr(plans, "settings", None)
         self._reset()
         # A flight left going when FSTrack last closed (an update, say): carried on if the aircraft
         # turns out to be where it was. Older ones are closed now.
@@ -195,7 +196,8 @@ class FlightTracker:
         self.flight_id = row["id"]
         self.flight = {k: row.get(k) for k in (
             "sim", "aircraft", "dep_ident", "dep_name", "dep_lat", "dep_lon", "block_off", "takeoff",
-            "landing_vs_fpm", "landing_g", "landing", "fuel_off_kg", "fuel_on_kg", "plan_id", "callsign")}
+            "landing_vs_fpm", "landing_g", "landing", "fuel_off_kg", "fuel_on_kg", "plan_id", "callsign",
+            "registration")}
         self.flight["distance_nm"] = row.get("distance_nm") or 0.0
         self.flight["max_alt_ft"] = row.get("max_alt_ft") or 0.0
         self.flight["landings"] = row.get("landings") or 0
@@ -211,10 +213,15 @@ class FlightTracker:
         log.info("Carrying on flight %s (%s) from before FSTrack restarted", self.flight_id, self.phase)
         return []
 
+    def _only_complete(self) -> bool:
+        """Settings → Logbook: keep only flights flown from one airport to another."""
+        return self.settings is not None and self.settings.get().get("logbook_keep") == "complete"
+
     def _close_left_over(self, row: dict) -> None:
         """A flight left open that won't be carried on: kept as incomplete, or dropped if it never
-        got going (as when a flight ends without leaving the ground)."""
-        if not row.get("takeoff") or (not row.get("landings") and (row.get("distance_nm") or 0) < MIN_LOGGED_NM):
+        got going (as when a flight ends without leaving the ground) or only complete flights are kept."""
+        if self._only_complete() or not row.get("takeoff") or (
+                not row.get("landings") and (row.get("distance_nm") or 0) < MIN_LOGGED_NM):
             self.logbook.delete_flight(row["id"])
         else:
             self.logbook.update_flight(row["id"], status="incomplete", notes="ended: FSTrack closed")
@@ -229,6 +236,9 @@ class FlightTracker:
             events = [f"discarded:{reason}"]
         elif self.phase == "landed" and self.prev is not None:
             events = self._complete(self.prev)
+        elif self._only_complete():
+            self.logbook.delete_flight(self.flight_id)
+            events = [f"discarded:{reason}"]
         else:
             self._flush()
             self.logbook.update_flight(self.flight_id, status="incomplete", notes=f"ended: {reason}", **self._stats())
@@ -364,6 +374,7 @@ class FlightTracker:
         self.flight = {
             "sim": t.sim,
             "aircraft": t.aircraft,
+            "registration": t.registration or None,
             "dep_ident": dep["ident"],
             "dep_name": dep["name"],
             "dep_lat": t.lat,
@@ -412,6 +423,11 @@ class FlightTracker:
 
     def _complete(self, t: Telemetry) -> list[str]:
         arr = self._airport(t.lat, t.lon)
+        if self._only_complete() and not (self.flight.get("dep_ident") and arr["ident"]):
+            # Started in the air, or departed or landed away from any known airport.
+            self.logbook.delete_flight(self.flight_id)
+            log.info("Flight %s not kept: departure or arrival airport unknown", self.flight_id)
+            return ["discarded:unknown_airport"]
         self._record_point(t, force=True)
         self._flush()
         self.logbook.update_flight(

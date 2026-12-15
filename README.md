@@ -10,8 +10,14 @@ your aircraft, its trail and live instruments. It also records each flight in yo
 
 ## Features
 
+- **Dashboard** with your totals (hours, flights, distance, average touchdown rate), the flight in
+  progress with its route and progress, and your recent flights.
+- **Route map** on the dashboard and the Live flight page: a still map of your whole flight plan with
+  the line you've flown on it. Without a flight plan it shows your aircraft on a map of the world.
+- **Live flight page** with the route map, instruments, the flight's phases (taxi, takeoff, climb,
+  cruise, descent, landing) with their times, a flown-vs-planned vertical profile and an event list.
 - **Live map** with dark, street and satellite layers, a follow-aircraft mode and an instrument strip
-  (ALT, AGL, IAS, GS, V/S, HDG).
+  (ALT, AGL, IAS, GS, V/S, HDG). The menu folds away on the map; open it from the handle on the left.
 - **Automatic logbook.** FSTrack detects block off, takeoff, touchdown and block on without any button
   presses:
   - Departure and arrival airports come from the nearest airport in the public-domain
@@ -19,9 +25,34 @@ your aircraft, its trail and live instruments. It also records each flight in yo
   - It records block time, air time, distance flown and max altitude.
   - It records the **landing rate** and the **touchdown G**, ignoring bounces and counting
     touch-and-goes.
+  - The landing rate (and G) is marked on the map at the spot where you touched down, live and on
+    flights in the logbook: a yellow dot with a landing plane. Point at it to see the figures.
   - Each flight keeps a recorded track. You can replay it on the map, colour-coded by altitude, with
     an altitude profile.
   - You can export any flight as GeoJSON.
+  - The logbook page has search, aircraft, simulator and period filters, hours by month, your most flown
+    aircraft, and a Smooth / Normal / Firm / Hard rating for every landing.
+- **SayIntentions.AI.** While a SayIntentions flight runs on the PC, FSTrack shows what ATC has given
+  you (SID, STAR, runways, gate, squawk, takeoff and landing clearances) on the Live flight page, and
+  your gate on the map. With a personal SayIntentions developer key in Settings (from the **Developer
+  Key** page of their pilot portal) you also get the radio transcript, each airport's ATIS, the
+  airports' frequencies on the map, the frequency for where you are, and ACARS: send datalink
+  messages to ATC and **WILCO** frequency changes. The key and your SayIntentions account key stay
+  on the PC and are only sent to SayIntentions.
+- **Import from other trackers** (Logbook → Import flights): CSV or JSON exports from Volanta, Little
+  Navmap, SimToolkitPro or a spreadsheet. Columns are recognised by their usual names, you see what
+  was found before anything is added, and flights already in your logbook are skipped. Imported
+  flights have no recorded line, so the map shows the great circle between their airports.
+- **Only completed flights, if you like** (Settings → Logbook): keep every flight, or only those flown
+  from one airport to another, dropping any that start in the air, end early or have an airport
+  FSTrack can't name (shown as ????). Flights like that already in the logbook can be removed there too.
+- **Hangar** with every aircraft you've flown: hours, flights, distance and landings for each, and a page
+  per aircraft with its hours by month, landing ratings, top routes, airports and recent flights.
+- **Registrations and photos.** FSTrack logs the tail number of the livery you fly (MSFS `ATC ID`,
+  X-Plane `acf_tailnum`) and shows a photo of the real aircraft with that registration, when there is
+  one, in the hangar and the flight details. Photos come from [Planespotters.net](https://www.planespotters.net/),
+  are loaded by your browser straight from there, and are credited to their photographers with a link.
+- **Accent colour** of your choice (Settings → Appearance).
 - **Android app.** Pair your phone with FSTrack on the PC and watch the live map over Wi‑Fi.
 - **Some edge cases are handled.** Pausing the sim doesn't break timers. Moving the aircraft in the sim
   (a teleport) ends the current flight. A taxi that never takes off is thrown away. A flight that ends
@@ -82,10 +113,16 @@ altitude, speed and vertical speed. Close it with its Close button. A solid line
 has flown, taxi turns included, coloured as the logbook colours a flight: light blue at its lowest
 point through to orange at its highest (or at the cruise altitude in a VATSIM pilot's flight plan,
 if that's higher). A key in the corner shows the altitudes the colours run between. If FSTrack first saw it in the air, a faint grey dotted line estimates the
-part before that, from its departure airport curving into the real path. A dashed grey line leads
-on to its arrival airport, when it has one, until it has landed there. Click anywhere else on the
-map and the card and lines go away. Departure and arrival come from the pilot's VATSIM flight plan, or for
-MSFS's own AI traffic, from MSFS. Only the airports are drawn, not the waypoints between them.
+part before that, from its departure airport curving into the real path. A VATSIM pilot's **filed
+route** is drawn as a thin grey line through its waypoints (named once you zoom in), and the route
+text is on the card (click it to see all of it). Waypoints and airways come from X-Plane's navigation
+data when X-Plane 11 or 12 is installed on the PC (its Custom Data folder first, where navigation
+data updates go); otherwise from the public-domain OurAirports VORs and NDBs, plus coordinates in
+the route itself (oceanic tracks such as 31N030W). Anything that can't be placed is skipped and the
+line runs straight past it. Without a route that could be placed, a dashed grey line leads on to its
+arrival airport, until it has landed there. Click anywhere else on the map and the card and lines go
+away. Departure and arrival come from the pilot's VATSIM flight plan, or for MSFS's own AI traffic,
+from MSFS.
 Your own aircraft always has its line behind it, starting afresh with each new flight (as soon as
 it's loaded in the sim). It's coloured as the logbook colours a flight: light blue at its lowest
 point through to orange at its highest. While you fly, the highest point is your SimBrief plan's
@@ -167,14 +204,15 @@ are usually very detailed.
    simbrief.com under Account Settings.
 2. Plan your flight on SimBrief. **New on SimBrief** opens the planner pre-filled with your current
    airport and aircraft.
-3. On the **Flight plan** tab, click **Import from SimBrief**.
+3. On the **Flight plan** page, click **Import from SimBrief** (or **Import flight plan** on the dashboard).
 
 You then get:
 
-- **The route on the live map**, with waypoints labelled when you zoom in.
+- **The route on the live map** as a see-through magenta line, with waypoints labelled when you
+  zoom in. Top of climb and top of descent (T/C, T/D) are green dots on the line, not waypoints.
 - **Live progress:** the next waypoint with its distance and ETA, distance and ETA to your
-  destination, and distance to top of descent. An **Off route** warning appears if you're more than
-  5 nm off course; it stays quiet near the airports, where radar vectors are normal.
+  destination, and distance to top of descent. Leaving the route (vectors, a shortcut, a hold)
+  never affects your flight: progress waits on the leg you left until you're back on the route.
 - **Departure and arrival times:** the scheduled off-block and on-block times from the plan next to
   the expected ones, and whether you're **early** or **delayed** and by how much. Until you push
   back, a missed departure time slips with the clock; the arrival follows from how far you've got,

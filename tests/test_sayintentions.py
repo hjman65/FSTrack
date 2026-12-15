@@ -1,0 +1,110 @@
+import urllib.parse
+
+import pytest
+
+from fstrack.sayintentions import LOCAL_URL, SayIntentions
+
+FLIGHT = {"flight_details": {
+    "Email": "pilot@example.com", "api_key": "PILOTKEY", "flight_id": 42, "callsign": "ASA1234",
+    "cleared_for_takeoff": "16L", "current_airport": "KSEA",
+    "current_flight": {"flight_origin": "KSEA", "flight_destination": "KPDX", "flight_plan_route": "BTG J1 OED",
+                       "flight_plan_sid": "SUMMA2", "assigned_gate": "N3", "assigned_gate_lat": "47.44",
+                       "assigned_gate_lon": "-122.30"},
+}}
+
+
+class FakeSI:
+    def __init__(self):
+        self.calls = []
+        self.flight = FLIGHT
+        self.comms = [{"id": 1, "stamp_zulu": "2026-12-14T01:00:00Z", "station_name": "Seattle Ground", "frequency": "121.7",
+                       "incoming_message": "ready to taxi", "outgoing_message": "taxi via B to 16L", "is_acars": 0}]
+
+    def __call__(self, url, headers=None, timeout=0):
+        if url == LOCAL_URL:
+            return self.flight
+        name, _, query = url.rpartition("/")[2].partition("?")
+        q = dict(urllib.parse.parse_qsl(query))
+        self.calls.append((name, q, headers))
+        if name == "getCommsHistory":
+            since = int(q.get("since_id", 0))
+            return {"flight_id": 42, "comm_history": [c for c in self.comms if c["id"] > since]}
+        if name == "getTransponder":
+            return {"code": "1200", "assigned_code": "4521", "mode": "ALT", "matches_assigned": False}
+        if name == "getWX":
+            return {"airports": [{"airport": "KSEA", "atis": "Information Bravo...", "metar": "KSEA 140053Z ...",
+                                  "active_runway": "16L", "wind_direction": 160, "wind_speed": 8}],
+                    "comms": [{"type": "TWR", "freq": "119.9", "callsign": "Seattle Tower", "airport": "KSEA"}]}
+        if name == "getAirSpaceFrequencies":
+            return {"frequencies": [
+                {"type": "APP", "callsign": "Seattle Approach", "frequency": "119.2", "min_altitude_ft": 0, "max_altitude_ft": 10000},
+                {"type": "CTR", "callsign": "Seattle Center", "frequency": "128.3", "min_altitude_ft": 10000, "max_altitude_ft": 60000}]}
+        return {}
+
+
+class Clock:
+    t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def si():
+    fake, clock = FakeSI(), Clock()
+    key = {"v": "DEVKEY"}
+    s = SayIntentions(dev_key=lambda: key["v"], get_json=fake, read_file=lambda: None, clock=clock,
+                      position=lambda: (47.5, -122.3, 6000), airport=lambda c: (47.45, -122.31) if c == "KSEA" else None)
+    return s, fake, clock, key
+
+
+def test_flight_details_without_private_parts(si):
+    s, fake, _, _ = si
+    st = s.status()
+    assert st["running"] and st["flight"]["route"] == "BTG J1 OED" and st["flight"]["gate_lat"] == 47.44
+    assert st["flight"]["cleared_for_takeoff"] == "16L"
+    text = repr(st)
+    assert "PILOTKEY" not in text and "pilot@example.com" not in text
+
+
+def test_transcript_atis_and_frequencies(si):
+    s, fake, clock, _ = si
+    st = s.status()
+    [c] = st["comms"]
+    assert (c["station"], c["pilot"], c["atc"]) == ("Seattle Ground", "ready to taxi", "taxi via B to 16L")
+    name, q, headers = fake.calls[0]
+    assert q["api_key"] == "PILOTKEY" and headers == {"X-Developer-Key": "DEVKEY"}
+    assert st["squawk"]["assigned"] == "4521"
+    sea = st["airports"]["KSEA"]
+    assert sea["atis"].startswith("Information Bravo") and sea["comms"][0]["freq"] == "119.9" and sea["lat"] == 47.45
+    here = [f["callsign"] for f in st["airspace"]["frequencies"] if f["here"]]
+    assert here == ["Seattle Approach"]  # at 6,000 ft
+    # New messages only are asked for next time
+    fake.comms.append({"id": 2, "station_name": "Seattle Tower", "incoming_message": "", "outgoing_message": "cleared for takeoff"})
+    clock.t += 10
+    st = s.status()
+    assert [c["id"] for c in st["comms"]] == [1, 2]
+    assert [q.get("since_id") for n, q, _ in fake.calls if n == "getCommsHistory"] == [None, "1"]
+
+
+def test_no_developer_key_no_online_calls(si):
+    s, fake, _, key = si
+    key["v"] = ""
+    st = s.status()
+    assert st["running"] and not st["transcript"] and st["comms"] == [] and fake.calls == []
+    with pytest.raises(ValueError):
+        s.send_acars("REQUEST PDC")
+
+
+def test_not_running(si):
+    s, fake, _, _ = si
+    fake.flight = {}
+    assert s.status()["running"] is False
+
+
+def test_acars(si):
+    s, fake, _, _ = si
+    s.status()
+    assert s.send_acars("  request   pdc  ")["sent"] == "request pdc"
+    name, q, _ = fake.calls[-1]
+    assert name == "sayAs" and q["channel"] == "ACARS_IN" and q["message"] == "request pdc" and q["message_type"] == "telex"

@@ -235,3 +235,15 @@ def test_import_error_is_shown(tmp_path):
     client = TestClient(create_app(TrackerService([], FlightTracker(logbook)), logbook, None, pm, settings))
     r = client.post("/api/simbrief/import")
     assert r.status_code == 400 and r.json()["detail"] == "Error: Unknown UserID"
+
+
+def test_off_route_progress_stays_on_its_leg(raw):
+    """Well off the route, the nearest leg further on isn't taken for where you are: progress waits
+    on the leg you left until you're back on the route."""
+    fixes = simbrief.parse_ofp(raw)["fixes"]
+    i = next(n for n, f in enumerate(fixes) if f["ident"] == "BTG")
+    btg = fixes[i]
+    off = progress(fixes, btg["lat"], btg["lon"] + 0.4, 300, now=0, start_leg=0)
+    assert off["leg"] <= 1 and off["off_route"]
+    back = progress(fixes, btg["lat"], btg["lon"], 300, now=0, start_leg=off["leg"])
+    assert back["leg"] >= i - 1 and not back["off_route"]

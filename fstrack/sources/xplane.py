@@ -16,6 +16,7 @@ from .base import SimSource
 M_TO_FT = 3.28084
 MS_TO_KT = 1.943844
 ICAO_BYTES = 8
+TAIL_BYTES = 10  # the tail number (acf_tailnum): registrations are at most 10 characters
 
 # (key, dataref). Order defines the RREF index we ask X-Plane to echo back.
 DATAREFS: list[tuple[str, str]] = [
@@ -33,12 +34,13 @@ DATAREFS: list[tuple[str, str]] = [
     ("paused", "sim/time/paused"),
     ("eng_running", "sim/flightmodel/engine/ENGN_running[0]"),
     ("fuel_kg", "sim/flightmodel/weight/m_fuel_total"),
-] + [(f"icao{i}", f"sim/aircraft/view/acf_ICAO[{i}]") for i in range(ICAO_BYTES)]
+] + [(f"icao{i}", f"sim/aircraft/view/acf_ICAO[{i}]") for i in range(ICAO_BYTES)] + [
+    (f"tail{i}", f"sim/aircraft/view/acf_tailnum[{i}]") for i in range(TAIL_BYTES)]
 
 # The ICAO bytes are required too: a flight takes its aircraft type from its first
 # telemetry, so reporting before they arrive would log the flight with no aircraft.
 # (X-Plane sends them even when blank, as zeros.)
-REQUIRED = [k for k, _ in DATAREFS if k != "fuel_kg"]
+REQUIRED = [k for k, _ in DATAREFS if k != "fuel_kg" and not k.startswith("tail")]
 
 # Other aircraft, from X-Plane's TCAS target list (X-Plane 11.50+). AI traffic and plugins
 # that inject traffic through the TCAS API (e.g. SayIntentions) all show up here.
@@ -153,6 +155,8 @@ def values_to_telemetry(v: dict[str, float], now: float, g_force: float | None =
                         touchdown_vs_fpm: float | None = None) -> Telemetry:
     icao = "".join(chr(int(v.get(f"icao{i}", 0))) for i in range(ICAO_BYTES))
     icao = icao.split("\x00", 1)[0].strip()
+    tail = "".join(chr(int(v.get(f"tail{i}", 0))) for i in range(TAIL_BYTES))
+    tail = tail.split("\x00", 1)[0].strip().upper()
     return Telemetry(
         sim="xplane",
         timestamp=now,
@@ -171,6 +175,7 @@ def values_to_telemetry(v: dict[str, float], now: float, g_force: float | None =
         engines_running=v["eng_running"] >= 0.5,
         fuel_kg=v.get("fuel_kg"),
         aircraft=icao,
+        registration=tail,
         g_force=g_force,
         touchdown_vs_fpm=touchdown_vs_fpm,
     )

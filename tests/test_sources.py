@@ -162,3 +162,15 @@ def test_xplane_touchdown_watch():
     w2 = TouchdownWatch()
     w2.frame(0.0, 60000.0, 1.0)  # loaded already at the gate: not a landing
     assert w2.touchdown_fpm is None
+
+
+def test_xplane_reads_tail_number():
+    """The registration comes from acf_tailnum; a blank one (zeros) doesn't hold up telemetry."""
+    src = XPlaneSource("127.0.0.1", 9, timeout=1.0)
+    src.sock, src.last_rx = object(), time.time()
+    src.values = {f"icao{i}": 0.0 for i in range(8)} | FakeXPlane.VALUES  # the sim sends blank bytes as zeros
+    src._drain = lambda: True
+    assert src.read().registration == ""
+    src.values.update({f"tail{i}": ord(c) for i, c in enumerate("n172sp")})
+    assert src.read().registration == "N172SP"
+    src.sock = None

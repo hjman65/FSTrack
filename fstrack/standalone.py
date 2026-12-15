@@ -21,7 +21,7 @@ from . import __version__, simbrief
 from .airports import AirportDB
 from .diagrams import DiagramError, DiagramStore
 from .taxi import TaxiRoutes
-from .plan import PlanManager, Settings
+from .plan import PlanManager, Settings, public_settings
 from .vatsim import Vatsim, VatsimError
 from .vatsim_atc import AirspaceData, VatsimATC
 from .weather import Weather, WeatherError
@@ -75,8 +75,8 @@ class StandaloneApi:
         r = re.compile
         self.routes = [
             ("GET", r(r"/api/status"), self.status),
-            ("GET", r(r"/api/settings"), lambda q, b: self.settings.get()),
-            ("PUT", r(r"/api/settings"), lambda q, b: self.settings.update(b or {})),
+            ("GET", r(r"/api/settings"), lambda q, b: public_settings(self.settings.get())),
+            ("PUT", r(r"/api/settings"), lambda q, b: public_settings(self.settings.update(b or {}))),
             ("POST", r(r"/api/simbrief/import"), self.simbrief_import),
             ("GET", r(r"/api/plan"), self.plan),
             ("DELETE", r(r"/api/plan"), self.clear_plan),

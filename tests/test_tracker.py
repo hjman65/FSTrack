@@ -84,6 +84,16 @@ def test_taxi_without_takeoff_is_discarded(tracker):
     assert tracker.logbook.list_flights() == []
 
 
+def test_track_has_the_touchdown_spot(tracker):
+    """The map marks the landing rate where the track was at the time of the landing."""
+    full_flight(tracker, Flight())
+    [row] = tracker.logbook.list_flights()
+    track = tracker.logbook.get_flight(row["id"])["track"]
+    [spot] = [p for p in track if p[0] == row["landing"]]
+    assert spot[7] == 1  # on the ground
+    assert all(not p[7] for p in track if row["takeoff"] <= p[0] < row["landing"])
+
+
 def test_bounce_keeps_first_touchdown(tracker):
     f = Flight()
     run(tracker, f, 5, ground_speed_kt=15)
@@ -281,3 +291,79 @@ def test_fstrack_restart_somewhere_else_drops_the_old_flight(airports):
     run(second, g, 3)
     assert second.flight_id is None
     assert book.list_flights() == []  # never took off: dropped, as before
+
+
+def test_registration_is_logged(tracker):
+    f = Flight()
+    f.t = replace(f.t, registration="N549AS")
+    full_flight(tracker, f)
+    [row] = tracker.logbook.list_flights()
+    assert row["registration"] == "N549AS"
+
+
+class _Plans:
+    """Stands in for PlanManager: the tracker reads the settings through it."""
+
+    def __init__(self, settings):
+        self.settings = settings
+
+    def match_origin(self, lat, lon):
+        return None
+
+
+@pytest.fixture
+def only_complete(airports, tmp_path):
+    from fstrack.plan import Settings
+    settings = Settings(tmp_path / "settings.json")
+    settings.update({"logbook_keep": "complete"})
+    return FlightTracker(Logbook(":memory:"), airports, _Plans(settings))
+
+
+def test_only_complete_keeps_a_complete_flight(only_complete, airports):
+    dry = Flight()
+    full_flight(FlightTracker(Logbook(":memory:"), airports), dry)  # where the test flight lands
+    airports.load_rows([
+        {"ident": "KSEA", "type": "large_airport", "name": "Seattle Tacoma", "latitude_deg": "47.4502", "longitude_deg": "-122.3088"},
+        {"ident": "KTIW", "type": "medium_airport", "name": "Tacoma Narrows",
+                         "latitude_deg": str(dry.t.lat), "longitude_deg": str(dry.t.lon)}])
+    ev = full_flight(only_complete, Flight())
+    assert ev[-1] == "block_on"
+    [row] = only_complete.logbook.list_flights()
+    assert row["status"] == "complete" and (row["dep_ident"], row["arr_ident"]) == ("KSEA", "KTIW")
+
+
+def test_only_complete_drops_a_flight_ended_in_the_air(only_complete):
+    _airborne(only_complete, Flight())
+    assert only_complete.end("disconnect") == ["discarded:disconnect"]
+    assert only_complete.logbook.list_flights() == []
+
+
+def test_only_complete_drops_a_flight_from_an_unknown_airport(only_complete):
+    f = Flight()
+    run(only_complete, f, 1, on_ground=False, ground_speed_kt=200, agl_ft=3000, alt_ft=3400)  # spawned in the air
+    run(only_complete, f, 60, on_ground=False, ground_speed_kt=200, agl_ft=3000, alt_ft=3400)
+    run(only_complete, f, 3, on_ground=False, ground_speed_kt=140, agl_ft=10, alt_ft=410, vs_fpm=-150)
+    run(only_complete, f, 20, on_ground=True, ground_speed_kt=60, agl_ft=0, alt_ft=400, vs_fpm=0)
+    ev = run(only_complete, f, 40, ground_speed_kt=0, engines_running=False)
+    assert ev == ["discarded:unknown_airport"]
+    assert only_complete.logbook.list_flights() == []
+
+
+def test_only_complete_drops_a_left_over_flight(airports, tmp_path):
+    from fstrack.plan import Settings
+    book = Logbook(":memory:")
+    first = FlightTracker(book, airports)
+    _airborne(first, Flight())
+    first.shutdown()  # left open, as when FSTrack updates mid-flight
+    settings = Settings(tmp_path / "settings.json")
+    settings.update({"logbook_keep": "complete"})
+    second = FlightTracker(book, airports, _Plans(settings))
+    second.expire(second.resumable[1][0] + 10 ** 6)  # never came back
+    assert book.list_flights() == []
+
+
+def test_save_all_is_the_default(airports, tmp_path):
+    from fstrack.plan import Settings
+    tracker = FlightTracker(Logbook(":memory:"), airports, _Plans(Settings(tmp_path / "s.json")))
+    _airborne(tracker, Flight())
+    assert tracker.end("disconnect") == ["incomplete:disconnect"]
