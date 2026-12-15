@@ -36,8 +36,8 @@ your aircraft, its trail and live instruments. It also records each flight in yo
 - **SayIntentions.AI.** While a SayIntentions flight runs on the PC, FSTrack shows what ATC has given
   you (SID, STAR, runways, gate, squawk, takeoff and landing clearances) on the Live flight page, and
   your gate on the map. With a personal SayIntentions developer key in Settings (from the **Developer
-  Key** page of their pilot portal) you also get the radio transcript, each airport's ATIS, the
-  airports' frequencies on the map, the frequency for where you are, and ACARS: send datalink
+  Key** page of their pilot portal) you also get the radio transcript, each airport's ATIS and
+  frequencies, the frequency for where you are, and ACARS: send datalink
   messages to ATC and **WILCO** frequency changes. The key and your SayIntentions account key stay
   on the PC and are only sent to SayIntentions.
 - **Import from other trackers** (Logbook → Import flights): CSV or JSON exports from Volanta, Little
@@ -71,13 +71,18 @@ to switch maps and overlays on and off. FSTrack remembers your choices.
 | Dark      | OpenStreetMap, with colours inverted                                  |
 | Streets   | OpenStreetMap                                                         |
 | Terrain   | OpenTopoMap                                                           |
-| Satellite | Esri World Imagery                                                    |
+| Satellite | Esri World Imagery, with Esri's borders and place names               |
 
-**Airports.** Every airport in the world with an ICAO code is marked with it. Where codes would run into
-each other the bigger airport's shows; zoom in for the rest. Click one for a card with two tabs, both
-from SayIntentions.AI: its **ATC frequencies** and its **ATIS** written out. That needs your SayIntentions
-developer key in Settings, and a SayIntentions flight run on the PC since FSTrack started. Without them
-the card shows the airport's published frequencies instead, and says so.
+**Airports.** Major airports are marked with their ICAO code from a region's size on, and every other airport
+with one once you zoom in over its area. Click a code for a card with four tabs:
+- **ATC Frequencies**, from SayIntentions.AI, grouped by what each is for (clearance, ground, tower,
+  approach...), with the runway or altitudes it covers where SayIntentions gives them.
+- **ATIS**, from SayIntentions.AI, written out.
+- **VATSIM**: the controllers online now for the airport and the airspace it's in, then UNICOM.
+- **VATSIM ATIS**: the text of the ATIS online on VATSIM, if there is one.
+
+The SayIntentions tabs need your developer key in Settings, and a SayIntentions flight run on the PC since
+FSTrack started. Without them the card shows the airport's published frequencies instead, and says so.
 
 **Traffic**
 
@@ -175,8 +180,14 @@ overlay, about 5 MB. It keeps them in its data folder and refreshes them once a 
 
 **Live weather overlays**
 
-- **Weather radar** from [RainViewer](https://www.rainviewer.com), updated every 5 minutes. Free
-  radar images stop at zoom level 7, so radar looks blurrier when you zoom in further.
+- **Weather radar** for the whole world, as one layer. Where weather radars reach it's their picture, from
+  [RainViewer](https://www.rainviewer.com), updated every 5 minutes (free radar images stop at zoom
+  level 7, so it looks blurrier when you zoom in further). Over the oceans and everywhere else it's
+  NOAA's global forecast model (GFS): the echo a radar would show now, with snow in its own blues. That
+  part is a forecast, on a grid of about 13 km: big weather systems are placed well, single showers
+  less so. Rain or snow lighter than 0.25 mm an hour is left out. The forecast has a picture for every hour, and the map blends the ones before and after now.
+  No key needed; the forecast is about 7 MB at first, then 2.5 MB an hour, only while the layer is on, and
+  isn't saved to disk.
 - **METARs**, with stations coloured by flight category: VFR, MVFR, IFR or LIFR. Hover over a
   station to read the full report. Data comes from NOAA's
   [aviationweather.gov](https://aviationweather.gov).

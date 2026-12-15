@@ -1,6 +1,8 @@
 """Live weather from free, key-less sources, cached so the map doesn't hammer them.
 
-- Radar:   RainViewer (https://www.rainviewer.com/api.html). Free tiles go up to zoom 7.
+- Radar:   RainViewer (https://www.rainviewer.com/api.html) where weather radars reach. Free tiles go
+  up to zoom 7. Everywhere else (the oceans, much of the world) NOAA's global forecast model, as a
+  radar would see it (gfs.py).
 - METARs:  aviationweather.gov (NOAA), with flight category (VFR/MVFR/IFR/LIFR).
 - SIGMETs: aviationweather.gov, US SIGMETs/AIRMETs and international SIGMETs.
 """
@@ -16,12 +18,13 @@ import urllib.parse
 import urllib.request
 
 from . import __version__
+from .gfs import GfsError, GfsRadar
 
 log = logging.getLogger(__name__)
 
 RAINVIEWER_URL = "https://api.rainviewer.com/public/weather-maps.json"
-AWC_URL = "https://aviationweather.gov/api/data/"
 RADAR_MAX_ZOOM = 7
+AWC_URL = "https://aviationweather.gov/api/data/"
 METAR_MAX_BOX_DEG = 80  # the API returns at most ~400 stations, plenty for an overview
 METAR_FIELDS = ("icaoId", "name", "lat", "lon", "rawOb", "fltCat", "wdir", "wspd", "wgst", "visib", "temp",
                 "dewp", "altim", "obsTime", "wxString")
@@ -47,8 +50,9 @@ def _get_json(url: str, timeout: float = 20.0):
 
 
 class Weather:
-    def __init__(self, get_json=_get_json):
+    def __init__(self, get_json=_get_json, radar: GfsRadar | None = None):
         self._get = get_json
+        self._radar = radar or GfsRadar()
         self._cache: dict[str, tuple[float, object]] = {}
         self._lock = threading.Lock()
 
@@ -71,19 +75,35 @@ class Weather:
                     self._cache.pop(k, None)
         return value
 
-    def radar(self) -> dict:
+    def _stations(self) -> dict:
+        """The newest picture from the world's weather radars."""
         def fetch():
             d = self._get(RAINVIEWER_URL) or {}
-            frames = (d.get("radar") or {}).get("past") or []
+            frames = [f for f in (d.get("radar") or {}).get("past") or [] if "path" in f]
             if not d.get("host") or not frames:
                 raise WeatherError("no radar frames available")
-            return {
-                "host": d["host"],
-                "frames": [{"time": f["time"], "path": f["path"]} for f in frames if "path" in f],
-                "max_zoom": RADAR_MAX_ZOOM,
-            }
+            return {"host": d["host"], "path": frames[-1]["path"], "time": frames[-1]["time"], "max_zoom": RADAR_MAX_ZOOM}
 
         return self._cached("radar", 300, fetch)
+
+    def radar(self, have: str = "") -> dict:
+        """Rain and snow: "radar" is the weather radars' newest picture, "frames" the forecast
+        pictures for where no radar reaches (see GfsRadar). With one of the two unavailable, the
+        other does. Forecast pictures the page already has (`have`: their times, with commas) come
+        without the picture itself."""
+        try:
+            stations = self._stations()
+        except WeatherError:
+            stations = None
+        try:
+            d = self._radar.get()
+        except GfsError as exc:
+            if stations is None:
+                raise WeatherError(str(exc)) from exc
+            return {"frames": [], "radar": stations}
+        had = set(have.split(","))
+        return {**d, "radar": stations,
+                "frames": [{k: v for k, v in f.items() if k != "png" or str(f["time"]) not in had} for f in d["frames"]]}
 
     def metars(self, south: float, west: float, north: float, east: float) -> list[dict]:
         if north - south > METAR_MAX_BOX_DEG or (east - west) % 360 > METAR_MAX_BOX_DEG:

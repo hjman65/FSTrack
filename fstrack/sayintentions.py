@@ -35,6 +35,7 @@ FLIGHT_EVERY_S = 4.0  # the client updates the file every 3-30 s
 COMMS_EVERY_S = 8.0
 SQUAWK_EVERY_S = 15.0
 WX_EVERY_S = 120.0  # ATIS and airport frequencies
+ONE_CALL_S = 1.2  # between the two calls an airport takes
 AIRSPACE_EVERY_S = 60.0  # the frequencies where you are (SayIntentions allows one call a second)
 ACARS_MAX = 128
 MAX_COMMS = 200
@@ -201,11 +202,12 @@ class SayIntentions:
     def airport(self, code: str) -> dict:
         """One airport's ATIS and frequencies, any airport in the world (clicked on the map).
         `problem` says why there's nothing: "key" (no developer key), "flight" (your account isn't
-        known until a SayIntentions flight has run), or a message."""
+        known until a SayIntentions flight has run), or a message. `more` says to ask again in a
+        moment, for which runway or altitudes each frequency is for."""
         code = str(code or "").strip().upper()
         if not re.fullmatch(r"[A-Z0-9]{3,4}", code):
             raise ValueError("Not an airport code.")
-        empty = {"code": code, "problem": None, "atis": "", "metar": "", "active_runway": "", "comms": []}
+        empty = {"code": code, "problem": None, "atis": "", "metar": "", "active_runway": "", "comms": [], "more": False}
         with self._lock:
             now = self._clock()
             if not self._dev_key():
@@ -217,6 +219,9 @@ class SayIntentions:
                 return {**empty, "problem": "flight"}
             at, known = self._looked_up.get(code, (float("-inf"), None))
             if known is not None and now - at < WX_EVERY_S:
+                if known["more"] and now - at >= ONE_CALL_S:
+                    known = {**known, "more": False, "comms": self._explain(code, known["comms"])}
+                    self._looked_up[code] = (at, known)
                 return known
             try:
                 d = self._sapi("getWX", icao=code, with_comms=1)
@@ -227,11 +232,42 @@ class SayIntentions:
                 return {**empty, "problem": "SayIntentions didn't answer. Try again in a moment."}
             if not isinstance(d, dict) or d.get("error"):
                 return {**empty, "problem": str(d.get("error"))[:200] if isinstance(d, dict) else "SayIntentions didn't answer."}
-            out = {**empty, **self._parse_wx(d).get(code, {})}
+            out = {**empty, **self._parse_wx(d).get(code, {}), "more": self._airport(code) is not None}
             if len(self._looked_up) > 200:
                 self._looked_up.clear()
             self._looked_up[code] = (now, out)
             return out
+
+    def _explain(self, code: str, comms: list[dict]) -> list[dict]:
+        """The airport's frequencies with the runway ("sector"), altitudes ("lo", "hi") and the name
+        to call that SayIntentions gives for each one over the airport, plus the center above it."""
+        pos = self._airport(code)
+        try:
+            d = self._sapi("getAirSpaceFrequencies", lat=round(pos[0], 3), lon=round(pos[1], 3))
+            found = [f for f in d.get("frequencies") or [] if isinstance(f, dict)]
+        except Exception:  # noqa: BLE001 - the list does without
+            return comms
+
+        def mhz(v) -> float | None:
+            try:
+                return round(float(v), 3)
+            except (TypeError, ValueError):
+                return None
+
+        out = [dict(c) for c in comms]
+        for f in found:
+            freq = mhz(f.get("frequency"))
+            if freq is None:
+                continue
+            extra = {"lo": f.get("min_altitude_ft"), "hi": f.get("max_altitude_ft"), "sector": f.get("sector") or "",
+                     "name": f.get("callsign") or ""}
+            same = [c for c in out if mhz(c["freq"]) == freq]
+            for c in same:
+                if "name" not in c:
+                    c.update(extra)
+            if not same and (f.get("airport") == code or (out and f.get("type") == "CENTER")):
+                out.append({"type": f.get("type") or "", "freq": str(f["frequency"]), "callsign": extra["name"], **extra})
+        return out
 
     def _load_airspace(self) -> None:
         pos = self._position()

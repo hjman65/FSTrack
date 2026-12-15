@@ -280,8 +280,8 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
             raise HTTPException(503, str(exc)) from exc
 
     @app.get("/api/wx/radar")
-    async def wx_radar() -> dict:
-        return await _wx(weather.radar)
+    async def wx_radar(have: str = "") -> dict:
+        return await _wx(weather.radar, have)
 
     @app.get("/api/wx/metars")
     async def wx_metars(south: float, west: float, north: float, east: float) -> list[dict]:
@@ -331,6 +331,15 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     async def vatsim_controllers() -> dict:
         try:
             return await asyncio.to_thread(vatsim_atc.current)
+        except VatsimError as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    @app.get("/api/vatsim/airport/{code}")
+    async def vatsim_airport(code: str) -> dict:
+        """The VATSIM controllers and ATIS online for one airport (clicked on the map)."""
+        a = airports.get(code) if airports is not None else None
+        try:
+            return await asyncio.to_thread(vatsim_atc.airport, code, (a.lat, a.lon) if a else None)
         except VatsimError as exc:
             raise HTTPException(503, str(exc)) from exc
 

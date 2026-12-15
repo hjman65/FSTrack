@@ -198,3 +198,18 @@ def test_api():
     broken = VatsimATC(vatsim, AirspaceData(None, download=down))
     c2 = TestClient(create_app(TrackerService([], FlightTracker(logbook)), logbook, vatsim=vatsim, vatsim_atc=broken))
     assert c2.get("/api/vatsim/atc").status_code == 503
+
+
+def test_one_airports_controllers_and_atis():
+    feed = {"general": {"update_timestamp": "T1"}, "pilots": [],
+            "controllers": [{"callsign": cs, "facility": fac, "frequency": "118.000"} for cs, fac in
+                            [("SEA_CTR", 6), ("SEA_APP", 5), ("SEA_TWR", 4), ("SEA_GND", 3), ("PDX_APP", 5), ("LON_CTR", 6)]],
+            "atis": [{"callsign": "KSEA_ATIS", "facility": 4, "frequency": "118.000", "atis_code": "K", "text_atis": ["INFO K"]}]}
+    atc = VatsimATC(Vatsim(lambda url: {"data": {"v3": []}} if "status" in url else feed), AirspaceData(None, download=Downloads()))
+    sea = atc.airport("ksea")
+    assert [c["callsign"] for c in sea["controllers"]] == ["SEA_GND", "SEA_TWR", "SEA_APP", "SEA_CTR"]
+    assert [a["info"] for a in sea["atis"]] == ["INFO K"]
+    # Next door: none of its own, but under the same approach and center.
+    bfi = atc.airport("KBFI", (47.53, -122.302))
+    assert [c["callsign"] for c in bfi["controllers"]] == ["SEA_APP", "SEA_CTR"] and bfi["atis"] == []
+    assert atc.airport("ZZZZ")["controllers"] == []

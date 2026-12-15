@@ -62,7 +62,60 @@ const landingHtml = (vs, g) => vs == null ? "—"
 const PHASE_LABEL = { idle: "No flight", taxi_out: "Taxi out", airborne: "Airborne", landed: "Landed" };
 
 // -------------------------------------------------------------------- map
-const map = L.map("map", { zoomControl: false, worldCopyJump: true }).setView([30, -40], 3);
+// Thin lines show between map tiles when they don't fall on whole pixels of the screen: with the browser
+// zoomed to, say, 110%, or on a map at an in-between zoom level. There every tile is a pixel larger, over
+// the edge of the next (and blended normally: Leaflet would add up the brightness where tiles overlap).
+const unevenTiles = (m) => devicePixelRatio % 1 !== 0 || m.options.zoomSnap === 0;
+function sizeTile(tile, size, uneven) {
+  tile.style.width = `${size.x + uneven}px`;
+  tile.style.height = `${size.y + uneven}px`;
+  tile.style.mixBlendMode = uneven ? "normal" : "";
+}
+const initTile = L.GridLayer.prototype._initTile, tiledBounds = L.GridLayer.prototype._getTiledPixelBounds;
+L.GridLayer.include({
+  // Zoomed out, a drag crosses half the world in no time: the tiles just off either side are loaded already.
+  _getTiledPixelBounds(center) {
+    const b = tiledBounds.call(this, center), more = this._map.options.worldCopyJump && this._tileZoom <= 5 ? 512 : 0;
+    return L.bounds(b.min.subtract([more, 0]), b.max.add([more, 0]));
+  },
+  _initTile(tile) {
+    initTile.call(this, tile);
+    sizeTile(tile, this.getTileSize(), unevenTiles(this._map) ? 1 : 0);
+  },
+  // Renames every tile to the one `worlds` worlds further east, which looks the same, and moves it there.
+  _shiftWorld(worlds) {
+    const tiles = this._tiles, size = this.getTileSize();
+    this._tiles = {};
+    for (const t of Object.values(tiles)) {
+      t.coords.x += Math.round((worlds * this._map.getPixelWorldBounds(t.coords.z).getSize().x) / size.x);
+      this._tiles[this._tileCoordsToKey(t.coords)] = t;
+      const level = this._levels[t.coords.z];
+      if (level) L.DomUtil.setPosition(t.el, t.coords.scaleBy(size).subtract(level.origin));
+    }
+  },
+});
+// Dragged past the date line, the map jumps a whole world back. Leaflet then loads all the tiles again,
+// and the map went dark while they faded in: take them along instead.
+const carryTiles = (m, worlds) => m.eachLayer((l) => { if (l instanceof L.GridLayer && l._level) l._shiftWorld(worlds); });
+const preDragWrap = L.Map.Drag.prototype._onPreDragWrap;
+L.Map.Drag.prototype._onPreDragWrap = function () {
+  preDragWrap.call(this);
+  const worlds = Math.round((L.DomUtil.getPosition(this._map._mapPane).x - this._draggable._newPos.x) / this._worldWidth);
+  if (!worlds) return;
+  carryTiles(this._map, worlds);
+  this._map.once("move", () => this._map.fire("moveend"));  // aircraft and lines are drawn again there, not only once you let go
+};
+let tilesRatio = devicePixelRatio;
+addEventListener("resize", () => {  // the browser's zoom was changed
+  if (devicePixelRatio === tilesRatio) return;
+  tilesRatio = devicePixelRatio;
+  map.eachLayer((l) => {
+    if (l instanceof L.GridLayer) for (const t of Object.values(l._tiles || {})) sizeTile(t.el, l.getTileSize(), unevenTiles(map) ? 1 : 0);
+  });
+});
+
+// No fade: new tiles would come up out of the dark.
+const map = L.map("map", { zoomControl: false, worldCopyJump: true, fadeAnimation: false }).setView([30, -40], 3);
 // Without a sim there's no aircraft to centre on: open where the map was left.
 const VIEW_KEY = "fstrack.view";
 if (STANDALONE) {
@@ -98,10 +151,16 @@ const baseLayers = {
     maxZoom: 19, attribution: "Tiles &copy; Esri",
   }),
 };
+// The satellite pictures come with country and state borders and place names drawn over them.
+const satelliteBorders = () => L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 19, zIndex: 2, className: "sat-borders",
+});
+const mapBorders = satelliteBorders();
+baseLayers.Satellite.on("add", () => mapBorders.addTo(map)).on("remove", () => mapBorders.remove());
 const savedBase = localStorage.getItem("fstrack.base");
 (baseLayers[savedBase] || baseLayers.Dark).addTo(map);
 // Leaflet's layers control, always open, lives in the popover under the Layers button.
-const layersControl = L.control.layers(baseLayers, null, { collapsed: false }).addTo(map);
+const layersControl = L.control.layers(baseLayers, null, { collapsed: false, autoZIndex: false }).addTo(map);
 $("layers-pop").appendChild(layersControl.getContainer());
 function showLayers(on) {
   $("layers-pop").classList.toggle("hidden", !on);
@@ -542,6 +601,7 @@ map.on("moveend", () => {
   if (Math.abs(lng) > 180) {
     const worlds = Math.round(lng / 360);
     const px = map.project([0, 360 * worlds]).x - map.project([0, 0]).x;
+    carryTiles(map, -worlds);
     map.panBy([-px, 0], { animate: false });  // fires moveend again, from the main copy
     return;
   }
@@ -1344,6 +1404,8 @@ function routeMapBase(el) {
   const name = baseLayers[localStorage.getItem("fstrack.base")] ? localStorage.getItem("fstrack.base") : "Dark";
   if (el._baseName !== name) {
     if (el._base) el._mini.removeLayer(el._base);
+    el._borders?.remove();
+    el._borders = name === "Satellite" ? satelliteBorders().addTo(el._mini) : null;
     const src = baseLayers[name];
     el._base = L.tileLayer(src._url, { ...src.options }).addTo(el._mini);
     el._baseName = name;
@@ -1731,14 +1793,37 @@ $("version").addEventListener("click", async () => {
 
 // ------------------------------------------------------------- SayIntentions.AI
 // While a SayIntentions flight runs on this PC: its radio transcript, clearances, ATIS and the
-// frequencies to use (Live flight page), and the airports' frequencies and your gate (map).
+// frequencies to use (Live flight page), and your gate (map).
 // FSTrack's server talks to SayIntentions; asked every 5 s while one of those views is open.
 let si = null;
 let siCommsKey = "", siMapKey = "";
 const siLayer = L.layerGroup();
-addOverlay(siLayer, "SayIntentions frequencies", true);
-const SI_FREQ_ORDER = ["ATIS", "DEL", "CLD", "GND", "TWR", "APP", "DEP", "CTR"];
-const siRank = (t) => { const i = SI_FREQ_ORDER.indexOf(String(t || "").toUpperCase()); return i < 0 ? 99 : i; };
+addOverlay(siLayer, "SayIntentions gate", true);
+// What a frequency is for, in the order a flight uses them. Each source has its own words for the
+// same position ("DEL", "CLNC DEL", "CLEARANCE"), so they're matched by pattern: by its type first,
+// then by its name.
+const FREQ_KINDS = [
+  ["atis", /ATIS/, "ATIS", "Recorded weather and runways in use. Listen to it first."],
+  ["clr", /CLEAR|CLE?A?RA?NC|CLNC|CLD|^DEL|DELIV|^CD$|PRE.?TAXI|GCCD/, "Clearance delivery", "Your flight plan clearance, before pushback."],
+  ["gnd", /GND|GROUND|RMP|RAMP|APRON|^SMC/, "Ground", "Pushback, and taxi to and from the runway."],
+  ["twr", /TWR|TOWER/, "Tower", "Takeoff and landing clearance."],
+  ["appdep", /A\/D|APP.*DEP|TCA|TMA|RDR|RADAR/, "Approach and departure", "Radar control after takeoff, and on the way in to land."],
+  ["dep", /DEP/, "Departure", "Radar control after takeoff, while you climb out."],
+  ["app", /APP|ARR|^DIR|GCA/, "Approach", "Radar control on the way in to land."],
+  ["ctr", /CTR|CNTR|CENT|^ACC$|ARTC|CONTROL|OCEANIC/, "Center", "En route, above approach and departure."],
+  ["ctaf", /CTAF|UNIC|^ATF$|^MF$|A\/[AG]|TIBA|MULTI/, "Unicom / CTAF", "No controller: pilots tell each other what they're doing."],
+  ["wx", /A[WS]OS|WEATHER|^WX|^PTD$/, "Weather station", "Automatic weather report."],
+  ["info", /AFIS|INFO|FIS|RADIO|RDO|RCO|FSS|FIA/, "Information / radio", "Flight information and advice, not clearances."],
+  ["other", /^/, "Other", "Airport operations and other services."],
+];
+const freqKind = (type, name = "") => {
+  for (const text of [type, name]) {
+    const t = String(text || "").trim().toUpperCase(), k = FREQ_KINDS.findIndex(([, re], i) => i < FREQ_KINDS.length - 1 && re.test(t));
+    if (k >= 0) return k;
+  }
+  return FREQ_KINDS.length - 1;
+};
+const siRank = (t) => freqKind(t);
 const siFreq = (f) => { const n = parseFloat(f); return Number.isFinite(n) ? n.toFixed(3) : String(f || ""); };
 
 async function pollSI() {
@@ -1812,22 +1897,13 @@ function renderSI() {
   }).join("");
 }
 
-// On the map: each of your airports' frequencies beside it, and the gate ATC gave you.
+// On the map: the gate ATC gave you. (An airport's frequencies are on its card: click its code.)
 function renderSIMap(s) {
-  const airports = Object.entries(s?.airports || {}).filter(([, a]) => a.lat != null && a.comms?.length);
   const fl = s?.flight || {};
-  const key = JSON.stringify([airports.map(([c, a]) => [c, a.comms]), fl.gate, fl.gate_lat, fl.gate_lon]);
+  const key = JSON.stringify([fl.gate, fl.gate_lat, fl.gate_lon]);
   if (key === siMapKey) return;
   siMapKey = key;
   siLayer.clearLayers();
-  for (const [code, a] of airports) {
-    const lines = a.comms.slice().sort((x, y) => siRank(x.type) - siRank(y.type)).slice(0, 6)
-      .map((c) => `<span>${esc(c.type || c.callsign)}</span><b>${esc(siFreq(c.freq))}</b>`).join("");
-    L.circleMarker([a.lat, a.lon], { radius: 0, opacity: 0, fillOpacity: 0, interactive: false })
-      .bindTooltip(`<div class="si-label-head">${esc(code)}</div><div class="si-label-grid">${lines}</div>`,
-        { permanent: true, direction: "left", offset: [-14, 0], className: "si-label" })
-      .addTo(siLayer);
-  }
   if (fl.gate && fl.gate_lat != null && fl.gate_lon != null) {
     L.circleMarker([fl.gate_lat, fl.gate_lon], { radius: 6, color: "#0b1220", weight: 2, fillColor: "#4ADE80", fillOpacity: 1 })
       .bindTooltip(`Gate ${esc(fl.gate)}`, { permanent: true, direction: "right", offset: [8, 0], className: "wpt-label step" })
@@ -2401,10 +2477,11 @@ async function refreshRunways() {
 onMapMoved(refreshRunways, 500);
 
 // ----------------------------------------------------------- airport codes
-// Every airport with an ICAO code, as a dot with the code under it. Where they'd run into each
-// other the bigger airport's is shown, and the others as you zoom in. Clicking one opens its card.
+// Every airport with an ICAO code, as a dot with the code under it, once zoomed in over the area
+// (further out they'd clutter the map); major airports' show from a region's size. Where they'd run into each other the bigger airport's is
+// shown, and the others as you zoom in. Clicking one opens its card.
 let airportCodes = [];  // [code, lat, lon, size (0 large - 3 seaplane base)], biggest first
-const CODE_MIN_ZOOM = [0, 5, 7, 8];  // by size
+const CODE_MIN_ZOOM = [7, 10, 10, 10];  // by size: major airports first
 const MAX_CODES = 900;
 map.createPane("apcodes").style.zIndex = 610;  // over lines and markers, under traffic
 const codesBox = L.DomUtil.create("div", "ap-codes leaflet-zoom-hide", map.getPane("apcodes"));
@@ -2427,12 +2504,12 @@ function drawAirportCodes() {
   if (!map.hasLayer(codesLayer)) return;
   const z = map.getZoom(), view_ = map.getBounds().pad(0.25), mid = map.getCenter().lng;
   const [s, n, w, e] = [view_.getSouth(), view_.getNorth(), view_.getWest(), view_.getEast()];
-  const gap = z < 5 ? 14 : 4, cells = new Map(), out = [];  // cells: what's taken, by 64 px squares
-  // Your route's airports (or the logbook flight's) and the one you clicked come first, at any zoom.
+  const gap = 4, cells = new Map(), out = [];  // cells: what's taken, by 64 px squares
+  // Your route's airports (or the logbook flight's) and the one you clicked come first.
   const f = lastSnapshot?.flight;
   const mine = new Set([airportSel?.code, ...(view === "logflight" ? logEnds : [currentPlan?.origin?.icao, currentPlan?.destination?.icao, f?.flight_id && f.dep_ident])]);
   for (const [code, lat, lon0, size] of [...airportCodes.filter((a) => mine.has(a[0])), ...airportCodes.filter((a) => !mine.has(a[0]))]) {
-    if (z < CODE_MIN_ZOOM[size] && !mine.has(code)) break;  // biggest first: the rest are smaller still
+    if (z < CODE_MIN_ZOOM[size]) continue;
     if (lat < s || lat > n) continue;
     const lon = lon0 + shiftNear(lon0, mid);
     if (lon < w || lon > e) continue;
@@ -2462,10 +2539,10 @@ codesBox.addEventListener("click", (e) => {
   openAirport(b.dataset.code);
 });
 
-// The card of the airport you clicked: frequencies and ATIS, both from SayIntentions.
-let airportSel = null;  // { code, info (FSTrack's own airport data), si (SayIntentions' answer) }
+// The card of the airport you clicked: frequencies and ATIS, from SayIntentions and from VATSIM.
+let airportSel = null;  // { code, info (FSTrack's own airport data), si (SayIntentions' answer), vs (who's on VATSIM) }
 const AP_TAB_KEY = "fstrack.airportTab";
-let apTab = localStorage.getItem(AP_TAB_KEY) === "atis" ? "atis" : "freq";
+let apTab = ["atis", "vatsim", "vatis"].includes(localStorage.getItem(AP_TAB_KEY)) ? localStorage.getItem(AP_TAB_KEY) : "freq";
 const getJson = (url) => fetch(url).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 function openAirport(code) {
   const sel = airportSel = { code, info: undefined, si: undefined };
@@ -2474,19 +2551,96 @@ function openAirport(code) {
   $("airportcard").scrollTop = 0;
   renderAirport();
   getJson(`api/airports/${encodeURIComponent(code)}`).then((d) => { sel.info = d; if (airportSel === sel) renderAirport(); });
-  loadAirportSI(sel);
+  loadAirport(sel);
+}
+// Only what the open tab shows is asked for.
+const onVatsimTab = () => apTab === "vatsim" || apTab === "vatis";
+const loadAirport = (sel) => (onVatsimTab() ? loadAirportVatsim(sel) : loadAirportSI(sel));
+async function loadAirportVatsim(sel) {
+  const d = await getJson(`api/vatsim/airport/${encodeURIComponent(sel.code)}`);
+  sel.vs = d || sel.vs || { problem: true };
+  if (airportSel === sel) renderAirport();
 }
 async function loadAirportSI(sel) {
   const d = STANDALONE ? { problem: "pc" } : await getJson(`api/sayintentions/airport/${encodeURIComponent(sel.code)}`);
   sel.si = d || sel.si || { problem: "FSTrack didn't answer." };
-  if (airportSel === sel) renderAirport();
+  if (airportSel !== sel) return;
+  renderAirport();
+  if (sel.si.more) setTimeout(() => { if (airportSel === sel) loadAirportSI(sel); }, 1500);  // which runway or altitudes each is for
 }
-setInterval(() => { if (airportSel && !document.hidden && MAP_VIEWS.has(view)) loadAirportSI(airportSel); }, 60000);
+setInterval(() => { if (airportSel && !document.hidden && MAP_VIEWS.has(view)) loadAirport(airportSel); }, 60000);
 function closeAirport() {
   if (!airportSel) return;
   airportSel = null;
   $("airportcard").classList.add("hidden");
   codesBox.querySelector("button.on")?.classList.remove("on");
+}
+// Frequencies grouped by what they're for: [{ type, name, freq, sector, lo, hi }]. The ones known to
+// be for a runway or a range of altitudes say so; the rest of a group are listed together.
+function freqGroups(list) {
+  const groups = new Map();
+  for (const f of list) {
+    const k = FREQ_KINDS[freqKind(f.type, f.name)][0], freq = siFreq(f.freq);
+    if (!groups.has(k)) groups.set(k, new Map());
+    const g = groups.get(k);
+    if (!g.has(freq)) g.set(freq, { ...f, freq });  // some are listed twice
+  }
+  // Approach and departure mostly share their frequencies: one list, instead of the same one twice.
+  const app = groups.get("app"), dep = groups.get("dep");
+  if (groups.has("appdep") || (app && dep && [...dep.keys()].some((f) => app.has(f)))) {
+    const all = new Map(groups.get("appdep"));
+    for (const [g, other, only] of [[app, dep, "Approach only"], [dep, app, "Departure only"]]) {
+      for (const [freq, f] of g || []) if (!all.has(freq)) all.set(freq, { ...f, only: other && !other.has(freq) ? only : "" });
+    }
+    groups.delete("app"); groups.delete("dep");
+    groups.set("appdep", all);
+  }
+  const ft = (n) => `${fmtInt(Math.round(n / 100) * 100)} ft`;
+  const radar = new Set(["app", "dep", "appdep", "ctr"]);
+  const forWhat = (k, f) => {
+    const { lo, hi } = f, parts = [];
+    if (f.sector) parts.push(f.sector.replace(/\bRWYS?\b/gi, "Runway"));
+    if (radar.has(k) && lo != null && hi != null) {
+      if (lo <= 0 && hi < 60000) parts.push(`Below ${ft(hi)}`);
+      else if (lo > 0) parts.push(hi < 60000 ? `${ft(lo)} to ${ft(hi)}` : `Above ${ft(lo)}`);
+    }
+    if (f.only) parts.push(f.only);
+    if (!parts.length && (k === "other" || k === "info")) parts.push(f.name || f.type);
+    return parts.filter(Boolean).join(" · ");
+  };
+  return FREQ_KINDS.filter(([k]) => groups.has(k)).map(([k, , title, about]) => {
+    const all = [...groups.get(k).values()].map((f) => ({ ...f, what: forWhat(k, f) }));
+    const said = all.filter((f) => f.what).sort((a, b) => (radar.has(k) ? (a.lo ?? 1e6) - (b.lo ?? 1e6) : 0)), rest = all.filter((f) => !f.what);
+    const single = all.length === 1 && rest.length === 1;
+    const calls = k === "atis" ? [] : [...new Set(all.map((f) => f.call).filter(Boolean))];
+    const call = calls.length && calls.length < 3 ? ` Call them “${esc(calls.join("” or “"))}”.` : "";
+    return `<section class="ap-group"><header><h3>${title}</h3>${single ? `<b>${esc(rest[0].freq)}</b>` : ""}</header><p>${about}${call}</p>
+      ${said.map((f) => `<div class="ap-freq"><span>${esc(f.what)}</span><b>${esc(f.freq)}</b></div>`).join("")}
+      ${!single && rest.length ? `<div class="ap-rest">${said.length ? "<span>Also used</span>" : ""}${rest.map((f) => `<b>${esc(f.freq)}</b>`).join("")}</div>
+        ${rest.length > 1 && k !== "atis" ? `<p class="ap-hint">ATC tells you which one to use.</p>` : ""}` : ""}</section>`;
+  }).join("");
+}
+function vatsimTab(code, d) {
+  if (!d) return `<p class="muted small">Asking VATSIM…</p>`;
+  if (d.problem) return `<p class="muted small">VATSIM didn't answer. FSTrack tries again in a minute.</p>`;
+  const infoBox = (a) => `<p class="ap-atis">${esc(a.info.split("\n").join(" "))}</p>`;
+  if (apTab === "vatis") {
+    const kind = { A: "Arrival ATIS", D: "Departure ATIS" };
+    return d.atis.map((a) => `<section class="ap-group"><header><h3>${kind[a.callsign.split("_").slice(1, -1)[0]] || "ATIS"}${a.atis_code ? ` · Information ${esc(a.atis_code)}` : ""}</h3><b>${esc(siFreq(a.frequency))}</b></header>
+      ${a.info ? infoBox(a) : `<p>On the air, but its text isn't published.</p>`}</section>`).join("")
+      || `<p class="muted small">No VATSIM ATIS is online for ${esc(code)} right now.</p>`;
+  }
+  const row = (c) => {
+    const [, , title, about] = FREQ_KINDS[freqKind(c.callsign.endsWith("_DEP") ? "DEP" : c.facility === "FSS" ? "CTR" : c.facility)];
+    return `<section class="ap-group"><header><h3>${c.facility === "FSS" ? "Flight service / oceanic" : title}</h3><b>${esc(siFreq(c.frequency))}</b></header>
+      <p><span class="mono">${esc(c.callsign)}</span>${c.online_since ? ` · online for ${onlineFor(c.online_since)}` : ""}</p><p>${about}</p></section>`;
+  };
+  const local = d.controllers.some((c) => ["DEL", "GND", "TWR"].includes(c.facility));
+  return `<h3 class="si-h">Online now</h3>`
+    + (d.controllers.length ? (local ? "" : `<p class="muted small">Nobody is on at the airport itself. The controllers below cover the airspace around it.</p>`) + d.controllers.map(row).join("")
+      : `<p class="muted small">No VATSIM controllers are online for ${esc(code)} right now: use UNICOM.</p>`)
+    + `<h3 class="si-h">No controller online</h3><section class="ap-group"><header><h3>UNICOM</h3><b>122.800</b></header>
+      <p>Where no controller covers you, tell other pilots here what you're doing.</p></section>`;
 }
 function renderAirport() {
   const { code, info, si: d } = airportSel;
@@ -2503,20 +2657,20 @@ function renderAirport() {
   };
   const problem = d?.problem ? `<p class="muted small">${why[d.problem] || esc(d.problem)}</p>` : "";
   let html;
-  if (!d) html = `<p class="muted small">Asking SayIntentions…</p>`;
+  if (onVatsimTab()) html = vatsimTab(code, airportSel.vs);
+  else if (!d) html = `<p class="muted small">Asking SayIntentions…</p>`;
   else if (apTab === "atis") {
     html = problem || (d.atis ? `<p class="ap-atis">${esc(d.atis)}</p>` : `<p class="muted small">SayIntentions has no ATIS for ${esc(code)}.</p>`)
       + (d.active_runway ? `<div class="ap-freq"><span>Runway in use</span><b>${esc(d.active_runway)}</b></div>` : "")
       + (d.metar ? `<p class="mono small muted">${esc(d.metar)}</p>` : "");
   } else {
-    const row = (name, f) => `<div class="ap-freq"><span>${esc(name)}</span><b>${esc(siFreq(f))}</b></div>`;
-    const comms = (d.comms || []).slice().sort((a, b) => siRank(a.type) - siRank(b.type));
-    if (comms.length) html = comms.map((c) => row(c.callsign || c.type, c.freq)).join("");
+    if (d.comms?.length) html = freqGroups(d.comms.map((c) => ({ type: c.type, name: c.name || c.callsign, freq: c.freq, call: c.name, sector: c.sector, lo: c.lo, hi: c.hi })));
     else {
-      // Nothing from SayIntentions: the airport's published frequencies, and say so.
-      const real = (info?.freqs || []).slice().sort((a, b) => siRank(a.type) - siRank(b.type));
+      // Nothing from SayIntentions: the airport's published frequencies, and say so. What a
+      // frequency is for can be in brackets: "BOEING TOWER (Rwy 14L/32R)".
+      const real = (info?.freqs || []).map((f) => ({ type: f.type, name: f.description, freq: f.mhz, sector: /\(([^)]+)\)/.exec(f.description || "")?.[1] }));
       html = (problem || `<p class="muted small">SayIntentions has no frequencies for ${esc(code)}.</p>`)
-        + (real.length ? `<h3 class="si-h">Published frequencies (not from SayIntentions)</h3>${real.map((f) => row(f.description || f.type, f.mhz)).join("")}` : "");
+        + (real.length ? `<h3 class="si-h">Published frequencies (not from SayIntentions)</h3>${freqGroups(real)}` : "");
     }
   }
   if ($("ap-body")._html !== html) { $("ap-body").innerHTML = html; $("ap-body")._html = html; }
@@ -2524,7 +2678,7 @@ function renderAirport() {
 document.querySelectorAll(".ap-tabs .fc-tab").forEach((b) => b.addEventListener("click", () => {
   apTab = b.dataset.ap;
   localStorage.setItem(AP_TAB_KEY, apTab);
-  if (airportSel) renderAirport();
+  if (airportSel) { renderAirport(); loadAirport(airportSel); }
 }));
 $("ap-close").addEventListener("click", closeAirport);
 addOverlay(codesLayer, "Airport codes", true);
@@ -2556,25 +2710,168 @@ const radarGroup = L.layerGroup();
 const metarLayer = L.layerGroup();
 const sigmetLayer = L.layerGroup();
 const wxRenderer = L.canvas({ padding: 0.3 });
+let radarNote = "";  // what the radar layer is made of right now
 let radarTime = null, radarTimer = null, sigmetTimer = null, metarTimer = null;
 const FLT_CAT = { VFR: "#22c55e", MVFR: "#3b82f6", IFR: "#ef4444", LIFR: "#d946ef" };
 const HAZARD_COLOR = { TURB: "#f97316", ICE: "#22d3ee", CONVECTIVE: "#ef4444", TS: "#ef4444", VA: "#a8a29e",
   "IFR": "#a78bfa", "MTN OBSCN": "#a78bfa", TC: "#ef4444", MTW: "#f97316" };
 
+// Rain and snow for the whole world. Where weather radars reach: their picture, from RainViewer.
+// Everywhere else (the oceans, much of the world): NOAA's forecast (see gfs.py), pictures of the globe, about
+// 13 km a pixel, for the hours before and after now, blended and turned into map tiles here. Red is the echo a radar
+// would show, green is 255 where it's snow.
+// [dBZ, red, green, blue, opacity], after RainViewer's "Universal Blue".
+const RAIN_COLORS = [[10, 136, 221, 238, 0], [15, 136, 221, 238, 0.7], [20, 0, 163, 224, 1], [25, 0, 119, 170, 1], [30, 0, 85, 136, 1], [34.9, 0, 71, 104, 1],
+  [35, 255, 238, 0, 1], [40, 255, 170, 0, 1], [44.9, 255, 129, 0, 1], [45, 255, 68, 0, 1], [50, 193, 0, 0, 1], [54.9, 93, 0, 0, 1], [55, 255, 170, 255, 1], [65, 255, 78, 255, 1]];
+const SNOW_COLORS = [[5, 191, 255, 255, 0], [10, 191, 255, 255, 0.7], [15, 159, 223, 255, 1], [20, 127, 191, 255, 1], [30, 79, 143, 255, 1], [40, 47, 111, 255, 1], [55, 0, 63, 255, 1]];
+// The colour of each half dBZ from 0 to 80, as four bytes.
+const wxColors = (stops) => {
+  const out = new Uint8ClampedArray(161 * 4);
+  for (let n = 0; n <= 160; n++) {
+    const dbz = Math.max(stops[0][0], Math.min(stops[stops.length - 1][0], n / 2));
+    const i = Math.max(1, stops.findIndex((c) => c[0] >= dbz)), a = stops[i - 1], b = stops[i], k = (dbz - a[0]) / (b[0] - a[0]);
+    for (let c = 0; c < 4; c++) out[n * 4 + c] = (a[c + 1] + (b[c + 1] - a[c + 1]) * k) * (c === 3 ? 255 : 1);
+  }
+  return out;
+};
+const RAIN_LUT = wxColors(RAIN_COLORS), SNOW_LUT = wxColors(SNOW_COLORS);
+const FORECAST_MIN_DBZ = 13.4;  // 0.25 mm an hour: drizzle lighter than that (models make a lot of it) is left out
+const RadarLayer = L.GridLayer.extend({
+  createTile(c) {
+    const tile = document.createElement("canvas"), N = 256, M = N + 1, world = N * 2 ** c.z, { data, width: W, height: H, top, rows, low, step } = this.options.picture, reach = this.options.reach;
+    tile.width = tile.height = M;  // a pixel of the next tile, for where they overlap (see sizeTile)
+    const ctx = tile.getContext("2d"), img = ctx.createImageData(M, M), out = img.data;
+    const cols = Array.from({ length: M }, (_, x) => {  // the grid's columns either side of each pixel
+      const at = (((c.x * N + x + 0.5) / world) * W % W + W) % W, i = Math.floor(at);
+      return [i * 4, ((i + 1) % W) * 4, at - i];
+    });
+    for (let y = 0; y < M; y++) {
+      const lat = (Math.atan(Math.sinh(Math.PI * (1 - (2 * (c.y * N + y + 0.5)) / world))) * 180) / Math.PI;
+      const at = (top - lat) / rows, j = Math.floor(at), fy = at - j;
+      if (j < 0 || j >= H - 1) continue;
+      const my = (c.y * N + y + 0.5) / world;
+      const north = j * W * 4, south = north + W * 4;
+      for (let x = 0; x < M; x++) {
+        const [w, e, fx] = cols[x], blend = (ch) => (data[north + w + ch] * (1 - fx) + data[north + e + ch] * fx) * (1 - fy)
+          + (data[south + w + ch] * (1 - fx) + data[south + e + ch] * fx) * fy;
+        const dbz = blend(0) * step + low;
+        if (dbz < FORECAST_MIN_DBZ) continue;
+        const open = reach ? 1 - reachAt(reach, (c.x * N + x + 0.5) / world, my) : 1;  // how far outside the radars' reach
+        if (open <= 0) continue;
+        const lut = blend(1) >= 128 ? SNOW_LUT : RAIN_LUT, n = Math.min(160, Math.round(dbz * 2)) * 4, o = (y * M + x) * 4;
+        out[o] = lut[n]; out[o + 1] = lut[n + 1]; out[o + 2] = lut[n + 2]; out[o + 3] = lut[n + 3] * open;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return tile;
+  },
+});
+// Where weather radars reach, as one map of the world (16 of RainViewer's tiles, transparent where
+// they do): about 20 km a pixel, finer than the forecast.
+const REACH = 2048;
+let radarReach = null;
+async function loadRadarReach(host) {
+  if (radarReach) return radarReach;
+  const c = document.createElement("canvas");
+  c.width = c.height = REACH;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  await Promise.all(Array.from({ length: 16 }, async (_, i) => {
+    const x = i % 4, y = i >> 2, img = new Image();
+    img.crossOrigin = "anonymous";
+    img.src = `${host}/v2/coverage/0/512/2/${x}/${y}/0/0_0.png`;
+    await img.decode();
+    ctx.drawImage(img, x * 512, y * 512, 512, 512);
+  }));
+  const px = ctx.getImageData(0, 0, REACH, REACH).data;
+  return radarReach = Uint8Array.from({ length: REACH * REACH }, (_, i) => (px[i * 4 + 3] ? 0 : 1));
+}
+// 1 inside the radars' reach, 0 outside, in between over the edge. x and y: 0 to 1 across the map.
+function reachAt(reach, x, y) {
+  const u = x * REACH - 0.5, v = Math.max(0, Math.min(REACH - 1.001, y * REACH - 0.5)), i = Math.floor(u), j = Math.floor(v), fx = u - i, fy = v - j;
+  const a = ((i % REACH) + REACH) % REACH, b = (a + 1) % REACH, n = j * REACH, s = n + REACH;
+  return (reach[n + a] * (1 - fx) + reach[n + b] * fx) * (1 - fy) + (reach[s + a] * (1 - fx) + reach[s + b] * fx) * fy;
+}
+const radarFrames = new Map();  // time -> the picture's pixels
+async function pixelsOf(png) {
+  const img = new Image();
+  img.src = `data:image/png;base64,${png}`;
+  await img.decode();
+  const c = document.createElement("canvas");
+  c.width = img.width; c.height = img.height;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0);
+  return smoothSnow(ctx.getImageData(0, 0, c.width, c.height));
+}
+// NOAA says where it's snow on a coarser grid, yes or no: drawn as it is, snow meets rain in a flight of
+// stairs. This makes it the share of snow in what falls around each pixel, and the line runs where that's half.
+function smoothSnow(px) {
+  const { data, width: W, height: H } = px, R = 5;
+  const sums = (inRow) => {  // over 2R+1 pixels of a row, which goes on around the globe
+    const out = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      let sum = 0;
+      for (let x = -R; x <= R; x++) sum += inRow(row + ((x + W) % W));
+      for (let x = 0; x < W; x++) {
+        out[row + x] = sum;
+        sum += inRow(row + ((x + R + 1) % W)) - inRow(row + ((x - R + W) % W));
+      }
+    }
+    return out;
+  };
+  const wet = sums((i) => (data[i * 4] ? 1 : 0)), snow = sums((i) => (data[i * 4] && data[i * 4 + 1] ? 1 : 0));
+  for (let x = 0; x < W; x++) {  // and the same down each column
+    let w = 0, s = 0;
+    for (let y = 0; y < R; y++) { w += wet[y * W + x]; s += snow[y * W + x]; }
+    for (let y = 0; y < H; y++) {
+      if (y + R < H) { w += wet[(y + R) * W + x]; s += snow[(y + R) * W + x]; }
+      if (y > R) { w -= wet[(y - R - 1) * W + x]; s -= snow[(y - R - 1) * W + x]; }
+      data[(y * W + x) * 4 + 1] = w ? Math.round((255 * s) / w) : 0;
+    }
+  }
+  return px;
+}
+// The weather at a time between two pictures, `k` of the way from a to b. Blended by how hard it
+// rains, not by dBZ (a logarithm): halfway, a storm in one of them would otherwise all but vanish.
+function blendFrames(a, b, k, low, step) {
+  if (!b || k <= 0) return a;
+  const out = new ImageData(a.width, a.height), p = a.data, q = b.data, o = out.data;
+  const rain = Float64Array.from({ length: 256 }, (_, v) => 10 ** ((v * step + low) / 16));
+  for (let i = 0; i < p.length; i += 4) {
+    if (p[i] || q[i]) o[i] = Math.round((16 * Math.log10(rain[p[i]] * (1 - k) + rain[q[i]] * k) - low) / step);
+    o[i + 1] = !q[i] ? p[i + 1] : !p[i] ? q[i + 1] : p[i + 1] * (1 - k) + q[i + 1] * k;
+    o[i + 3] = 255;
+  }
+  return out;
+}
 async function refreshRadar() {
   if (!map.hasLayer(radarGroup)) return;
+  if (!radarTime) setMapStatus("radar", "Loading the weather…");
   try {
-    const r = await fetch("api/wx/radar");
+    const r = await fetch(`api/wx/radar?have=${[...radarFrames.keys()].join()}`);
     if (!r.ok) throw new Error();
     const d = await r.json();
-    const frame = d.frames[d.frames.length - 1];
+    for (const f of d.frames) if (f.png) radarFrames.set(f.time, await pixelsOf(f.png));
+    for (const t of radarFrames.keys()) if (!d.frames.some((f) => f.time === t)) radarFrames.delete(t);
+    const [a, b] = d.frames, k = b ? Math.max(0, Math.min(1, (d.now - a.time) / (b.time - a.time))) : 0;
+    const px = a && blendFrames(radarFrames.get(a.time), b && radarFrames.get(b.time), k, d.low, d.step);
+    // Without knowing where the radars reach, the two would be drawn over each other: the forecast then does alone.
+    const reach = a && d.radar ? await loadRadarReach(d.radar.host).catch(() => null) : null;
+    const stations = d.radar && (reach || !a);
     radarGroup.clearLayers();
-    // Free radar tiles stop at zoom 7; Leaflet scales them up beyond that.
-    L.tileLayer(`${d.host}${frame.path}/256/{z}/{x}/{y}/2/1_1.png`, {
-      opacity: 0.65, maxNativeZoom: d.max_zoom, maxZoom: 19, zIndex: 5,
-      attribution: 'Radar &copy; <a href="https://www.rainviewer.com">RainViewer</a>',
-    }).addTo(radarGroup);
-    radarTime = frame.time;
+    if (a) {
+      new RadarLayer({ picture: { data: px.data, width: px.width, height: px.height, top: a.top, rows: a.step, low: d.low, step: d.step }, reach, opacity: 0.65, maxZoom: 19, zIndex: 4,
+        attribution: 'Forecast: <a href="https://www.ncep.noaa.gov">NOAA</a> GFS' }).addTo(radarGroup);
+    }
+    if (stations) {
+      // Free radar tiles stop at zoom 7; Leaflet scales them up beyond that.
+      L.tileLayer(`${d.radar.host}${d.radar.path}/256/{z}/{x}/{y}/2/1_1.png`, {
+        opacity: 0.65, maxNativeZoom: d.radar.max_zoom, maxZoom: 19, zIndex: 5,
+        attribution: 'Radar &copy; <a href="https://www.rainviewer.com">RainViewer</a>',
+      }).addTo(radarGroup);
+    }
+    radarTime = stations ? d.radar.time : b ? d.now : a.time;
+    radarNote = !stations ? " · forecast" : a ? " · forecast where there's no radar" : "";
     setMapStatus("radar", null);
   } catch {
     setMapStatus("radar", "Weather radar unavailable");
@@ -2645,7 +2942,7 @@ async function refreshSigmets() {
 
 function renderLegend() {
   const parts = [];
-  if (map.hasLayer(radarGroup) && radarTime) parts.push(`<div>Radar ${fmtTime(radarTime)}</div>`);
+  if (map.hasLayer(radarGroup) && radarTime) parts.push(`<div>${radarNote === " · forecast" ? "Weather" : "Radar"} ${fmtTime(radarTime)}${radarNote}</div>`);
   if (map.hasLayer(metarLayer)) {
     parts.push(`<div class="cats">${Object.entries(FLT_CAT).map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join("")}</div>`);
   }

@@ -220,6 +220,22 @@ def _feature(f: dict, kind: str, name: str, controllers: list[dict]) -> dict:
             "properties": {"kind": kind, "id": props.get("id"), "name": name, "label": label, "controllers": controllers}}
 
 
+def _inside(geometry: dict, lat: float, lon: float) -> bool:
+    """Whether a GeoJSON polygon contains a point (its holes left out)."""
+    polygons = geometry["coordinates"] if geometry["type"] == "MultiPolygon" else [geometry["coordinates"]]
+
+    def in_ring(ring: list, x: float) -> bool:
+        odd = False
+        for (x1, y1, *_), (x2, y2, *_) in zip(ring, ring[1:] + ring[:1]):
+            if (y1 > lat) != (y2 > lat) and x < (x2 - x1) * (lat - y1) / (y2 - y1) + x1:
+                odd = not odd
+        return odd
+
+    # An area over the date line can be written with longitudes past 180.
+    return any(in_ring(p[0], x) and not any(in_ring(hole, x) for hole in p[1:])
+               for p in polygons if p for x in (lon, lon + 360, lon - 360))
+
+
 def build_atc_map(data: dict, controllers: list[dict]) -> dict:
     """Group online controllers by the airspace or airport they work."""
     areas: dict[tuple, dict] = {}  # (kind, key) -> {"shapes", "name", "controllers"}
@@ -273,6 +289,24 @@ class VatsimATC:
         self.data = data
         self._lock = threading.Lock()
         self._cache: tuple[str | None, dict] | None = None
+
+    def airport(self, code: str, pos: tuple[float, float] | None = None) -> dict:
+        """Who is online for one airport: its own positions, then the approach and center (or flight
+        service) controllers whose airspace it's in, and its ATIS stations apart."""
+        code = code.strip().upper()
+        now = self.current()
+        if pos is None:
+            ap = self.data.get()["airports_icao"].get(code)
+            pos = (ap["lat"], ap["lon"]) if ap else None
+        groups = [a["controllers"] for a in now["airports"] + now["circles"] if a["icao"] == code]
+        if pos:
+            groups += [f["properties"]["controllers"] for f in now["areas"]["features"] if _inside(f["geometry"], *pos)]
+        found = {c["callsign"]: c for group in groups for c in group}
+        order = {"DEL": 0, "GND": 1, "TWR": 2, "APP": 3, "CTR": 4, "FSS": 5}
+        stations = sorted((c for c in found.values() if c["facility"] != "ATIS"),
+                          key=lambda c: (order.get(c["facility"], 9), c["callsign"]))
+        atis = sorted((c for c in found.values() if c["facility"] == "ATIS"), key=lambda c: c["callsign"])
+        return {"code": code, "updated": now["updated"], "controllers": stations, "atis": atis}
 
     def current(self) -> dict:
         updated, controllers = self.vatsim.atc()

@@ -131,3 +131,25 @@ def test_airport_lookup_needs_a_flight_first(si):
     s, fake, _, _ = si
     fake.flight = {}
     assert s.airport("KSEA")["problem"] == "flight" and fake.calls == []
+
+
+def test_airport_frequencies_say_what_each_is_for(si):
+    s, fake, clock, _ = si
+    get = s._get
+
+    def with_airspace(url, headers=None, timeout=0):
+        if "getAirSpaceFrequencies" not in url:
+            return get(url, headers=headers, timeout=timeout)
+        return {"frequencies": [
+            {"type": "TOWER", "callsign": "Seattle Tower", "frequency": "119.9", "airport": "KSEA", "sector": "RWY 16L/34R",
+             "min_altitude_ft": 0, "max_altitude_ft": 3000},
+            {"type": "CENTER", "callsign": "Seattle Center", "frequency": "128.3", "min_altitude_ft": 18000, "max_altitude_ft": 99999},
+            {"type": "TOWER", "callsign": "Boeing Tower", "frequency": "118.3", "airport": "KBFI"}]}
+    s._get = with_airspace
+    assert s.airport("KSEA")["more"] is True
+    clock.t += 2
+    d = s.airport("KSEA")
+    assert d["more"] is False
+    tower, center = d["comms"]  # not the tower of the airport next door
+    assert tower["freq"] == "119.9" and tower["sector"] == "RWY 16L/34R" and tower["name"] == "Seattle Tower"
+    assert center["type"] == "CENTER" and center["lo"] == 18000

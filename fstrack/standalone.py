@@ -87,11 +87,12 @@ class StandaloneApi:
             ("GET", r(r"/api/airport-codes"), lambda q, b: self.airports.icao_codes()),
             ("GET", r(r"/api/runways"), lambda q, b: [x.to_dict() for x in self.airports.runways_in(*_box(q))]),
             ("GET", r(r"/api/diagrams"), self.diagrams_in),
-            ("GET", r(r"/api/wx/radar"), lambda q, b: self._wx(self.weather.radar)),
+            ("GET", r(r"/api/wx/radar"), lambda q, b: self._wx(self.weather.radar, q.get("have") or "")),
             ("GET", r(r"/api/wx/metars"), lambda q, b: self._wx(self.weather.metars, *_box(q))),
             ("GET", r(r"/api/wx/sigmets"), lambda q, b: self._wx(self.weather.sigmets)),
             ("GET", r(r"/api/vatsim"), lambda q, b: self._vatsim(self.vatsim.pilots_in, *_box(q), q.get("since"))),
             ("GET", r(r"/api/vatsim/atc"), lambda q, b: self._vatsim(self.vatsim_atc.current)),
+            ("GET", r(r"/api/vatsim/airport/(?P<code>[^/]+)"), self.vatsim_airport),
             # No sim here, so only VATSIM pilots have trails.
             ("GET", r(r"/api/trail/(?P<aircraft_id>[^/]+)"),
              lambda q, b, aircraft_id: {"points": self.taxi.apply(self.vatsim.full_trail(aircraft_id))}),
@@ -173,6 +174,10 @@ class StandaloneApi:
             return fn(*args)
         except WeatherError as exc:
             raise ApiError(503, str(exc)) from exc
+
+    def vatsim_airport(self, q, b, code: str) -> dict:
+        a = self.airports.get(urllib.parse.unquote(code))
+        return self._vatsim(self.vatsim_atc.airport, urllib.parse.unquote(code), (a.lat, a.lon) if a else None)
 
     @staticmethod
     def _vatsim(fn, *args):

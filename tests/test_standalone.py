@@ -15,7 +15,7 @@ from fstrack.tracker import FlightTracker
 from fstrack.vatsim import Vatsim
 from fstrack.weather import Weather
 from tests.test_vatsim import Feed
-from tests.test_weather_diagrams import OSM, FakeTiles, airports, fake_get  # noqa: F401 - airports is a fixture
+from tests.test_weather_diagrams import OSM, FakeRadar, FakeTiles, airports, fake_get  # noqa: F401 - airports is a fixture
 
 BOX = "south=47&west=-123&north=48&east=-122"
 
@@ -25,7 +25,7 @@ def both(tmp_path, airports):  # noqa: F811
     """The PC server and the standalone API over the same (fake) data sources."""
     settings = Settings(tmp_path / "settings.json")
     plans = PlanManager(tmp_path, settings)
-    weather = Weather(fake_get([]))
+    weather = Weather(fake_get([]), radar=FakeRadar())
     vatsim = Vatsim(Feed(), clock=lambda: 1000.0)  # fixed: answers carry the server time
     diagrams = DiagramStore(tmp_path / "d", airports, fetch=lambda q: OSM, tiles=FakeTiles(), background=False)
     logbook = Logbook(":memory:")
@@ -45,7 +45,7 @@ def call(api, method, url, body=None):
 
 @pytest.mark.parametrize("url", [
     f"/api/runways?{BOX}", f"/api/diagrams?{BOX}", "/api/airports/KSEA", "/api/airports/ksea", "/api/airports/ZZZZ",
-    "/api/wx/radar", f"/api/wx/metars?{BOX}", "/api/wx/sigmets", f"/api/vatsim?{BOX}",
+    "/api/wx/radar", "/api/wx/radar?have=3600", f"/api/wx/metars?{BOX}", "/api/wx/sigmets", f"/api/vatsim?{BOX}",
     "/api/settings", "/api/plan", "/api/simbrief/dispatch", "/api/airports/KSEA/diagram", "/api/airports/ZZZZ/diagram",
     "/api/trail/vatsim-ASA1", "/api/trail/vatsim-NOBODY",
 ])

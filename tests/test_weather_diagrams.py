@@ -5,11 +5,20 @@ from fastapi.testclient import TestClient
 
 from fstrack.airports import AirportDB
 from fstrack.diagrams import DiagramError, DiagramStore, _stitch, to_geojson
+from fstrack.gfs import GfsError
 from fstrack.logbook import Logbook
 from fstrack.server import create_app
 from fstrack.service import TrackerService
 from fstrack.tracker import FlightTracker
 from fstrack.weather import Weather, WeatherError
+
+
+
+class FakeRadar:
+    """Stands in for NOAA's forecast."""
+    def get(self):
+        return {"now": 5400.0, "low": -20.0, "step": 0.4, "frames": [{"time": 3600, "run": 0, "png": "QQ=="}, {"time": 7200, "run": 0, "png": "Qg=="}]}
+
 
 RADAR = {"host": "https://tilecache.rainviewer.com",
          "radar": {"past": [{"time": 1, "path": "/v2/radar/a"}, {"time": 2, "path": "/v2/radar/b"}]}}
@@ -40,9 +49,10 @@ def fake_get(calls):
 
 def test_weather_parsing_and_cache():
     calls = []
-    wx = Weather(fake_get(calls))
-    r = wx.radar()
-    assert r["frames"][-1]["path"] == "/v2/radar/b" and r["max_zoom"] == 7
+    wx = Weather(fake_get(calls), radar=FakeRadar())
+    assert [f["png"] for f in wx.radar()["frames"]] == ["QQ==", "Qg=="]
+    assert wx.radar()["radar"]["path"] == "/v2/radar/b"  # the newest
+    assert ["png" in f for f in wx.radar("3600")["frames"]] == [False, True]  # not sent twice
     m = wx.metars(47.1, -122.9, 47.9, -121.9)
     assert len(m) == 1 and m[0]["fltCat"] == "VFR" and "receiptTime" not in m[0]  # newest report wins
     assert "bbox=46%2C-124%2C48%2C-120" in calls[-1] and "hours=2" in calls[-1]  # snapped to a 2-degree grid
@@ -50,7 +60,6 @@ def test_weather_parsing_and_cache():
     s = wx.sigmets()
     [f] = s["features"]
     assert f["properties"]["hazard"] == "TURB" and f["properties"]["base_ft"] == 23000
-    wx.radar()
     wx.sigmets()
     assert len(calls) == 4  # radar, metar, airsigmet, isigmet; everything else cached
     with pytest.raises(WeatherError):
@@ -59,15 +68,15 @@ def test_weather_parsing_and_cache():
 
 def test_weather_serves_stale_data_when_offline():
     calls = []
-    wx = Weather(fake_get(calls))
-    wx.radar()
-    wx._cache["radar"] = (0, wx._cache["radar"][1])  # expire it
+    wx = Weather(fake_get(calls), radar=FakeRadar())
+    wx.metars(47, -123, 48, -122)
+    wx._cache = {k: (0, v[1]) for k, v in wx._cache.items()}  # expire it
 
     def offline(url, timeout=20.0):
         raise WeatherError("offline")
 
     wx._get = offline
-    assert wx.radar()["frames"]  # stale copy
+    assert wx.metars(47, -123, 48, -122)  # stale copy
     with pytest.raises(WeatherError):
         wx.metars(1, 1, 2, 2)  # nothing cached for this area
 
@@ -187,11 +196,11 @@ def test_api(tmp_path, airports):
     logbook = Logbook(":memory:")
     calls = []
     app = create_app(TrackerService([], FlightTracker(logbook)), logbook, airports=airports,
-                     weather=Weather(fake_get(calls)),
+                     weather=Weather(fake_get(calls), radar=FakeRadar()),
                      diagrams=(store := DiagramStore(tmp_path / "d", airports, fetch=lambda q: OSM, tiles=FakeTiles(),
                                                      background=False)))
     c = TestClient(app)
-    assert c.get("/api/wx/radar").json()["host"].startswith("https://")
+    assert len(c.get("/api/wx/radar").json()["frames"]) == 2
     assert c.get("/api/wx/metars", params={"south": 47, "west": -123, "north": 48, "east": -122}).json()[0]["icaoId"] == "KSEA"
     assert c.get("/api/wx/metars", params={"south": 0, "west": 0, "north": 89, "east": 120}).status_code == 503
     assert len(c.get("/api/wx/sigmets").json()["features"]) == 1
@@ -220,3 +229,18 @@ def test_overpass_rejects_error_pages(monkeypatch):
     replies = iter([io.BytesIO(b"<html/>")] * 3)
     with pytest.raises(DiagramError):
         diagrams._overpass("q")
+
+
+def test_radar_or_forecast_alone_when_the_other_is_down():
+    class Down:
+        def get(self):
+            raise GfsError("offline")
+
+    def offline(url, timeout=20.0):
+        raise WeatherError("offline")
+    only_radar = Weather(fake_get([]), radar=Down()).radar()
+    assert only_radar["frames"] == [] and only_radar["radar"]["time"] == 2
+    only_forecast = Weather(offline, radar=FakeRadar()).radar()
+    assert len(only_forecast["frames"]) == 2 and only_forecast["radar"] is None
+    with pytest.raises(WeatherError):
+        Weather(offline, radar=Down()).radar()
