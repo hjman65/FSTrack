@@ -2905,6 +2905,16 @@ function recentPath(a, fromT) {
   return pts;
 }
 
+// Zoomed out, the map shows more than one copy of the world, and an aircraft is drawn on the copy
+// nearest the middle: its route goes on that same copy, attached to it.
+const asDrawn = (a) => ({ ...a, lon: a.lon + shiftNear(a.lon, map.getCenter().lng) });
+// Panned so that the aircraft is now drawn on another copy: its whole route moves over with it.
+function moveSelectedRoute(sel, by) {
+  for (const p of sel.fixed) p[1] += by;
+  const moved = (ll) => (Array.isArray(ll) ? ll.map(moved) : L.latLng(ll.lat, ll.lng + by));
+  selRouteLayer.eachLayer((l) => { if (l.setLatLngs) l.setLatLngs(moved(l.getLatLngs())); else l.setLatLng(moved(l.getLatLng())); });
+}
+
 async function drawSelectedRoute(a) {
   const sel = trafficSel;
   if (sel.building) return;
@@ -2929,8 +2939,9 @@ async function drawSelectedRoute(a) {
     ? (Math.atan2((reached[1][1] - reached[0][1]) * Math.cos((reached[0][0] * Math.PI) / 180), reached[1][0] - reached[0][0]) * 180) / Math.PI
     : null;
   // Longitudes continuous up to where the aircraft is drawn now, so it meets the moving end.
-  const now = sel.last || a;
-  sel.fixed = unwrapBack([...trailCurve(reached), [now.lat, now.lon]]).slice(0, -1);
+  const now = asDrawn(sel.last || a);
+  sel.lon = now.lon;
+  sel.fixed = unwrapBack([...trailCurve(reached), [now.lat, now.lon]]).slice(0, -1).map((p) => [...p]);
   const hadKey = !!sel.fixedLine;
   sel.dep = dep;
   sel.arr = arr;
@@ -2953,7 +2964,7 @@ async function drawSelectedRoute(a) {
   sel.fixedLine = new AltLine(selRouteLayer, flown, sel.scale);
   sel.fixedLine.set(sel.fixed);
   sel.behindLine = new AltLine(selRouteLayer, flown, sel.scale);
-  const planPts = drawFiledRoute(plan, sel.last || a);
+  const planPts = drawFiledRoute(plan, now);
   // Without a filed route that could be placed: a straight dashed line on to the arrival airport.
   sel.aheadLine = arr && !planPts ? L.polyline([], { ...line, color: "#cbd5e1", weight: 2, opacity: 0.6, dashArray: "6 6" }).addTo(selRouteLayer) : null;
   sel.depMarker = dep ? apMarker(dep) : null;
@@ -2973,7 +2984,9 @@ function drawFiledRoute(plan, a) {
   if (fixes.length < 3 && !(fixes.length === 2 && plan.route)) return null;
   const pts = [];
   fixes.forEach((f, i) => { const prev = i ? pts[i - 1][1] : f.lon; pts.push([f.lat, f.lon + 360 * Math.round((prev - f.lon) / 360)]); });
-  const shift = 360 * Math.round((a.lon - pts[0][1]) / 360);
+  // On the copy of the world where it passes closest to the aircraft.
+  const off = (s) => Math.min(...pts.map((p) => Math.abs(p[1] + s - a.lon)));
+  const shift = pts.map((p) => shiftNear(p[1], a.lon)).reduce((x, y) => (off(y) < off(x) ? y : x));
   for (const p of pts) p[1] += shift;
   L.polyline(pts, { pane: "selroute", color: "#cbd5e1", weight: 2, opacity: 0.6, interactive: false }).addTo(selRouteLayer);
   fixes.forEach((f, i) => {
@@ -3005,7 +3018,7 @@ function showIf(layer, on) {
 function estimatedPath(dep, start, dir) {
   const dist = distNm(dep, start);
   const k = Math.max(Math.cos((start.lat * Math.PI) / 180), 0.01);
-  const toStart = (Math.atan2((((start.lon - dep.lon + 540) % 360) - 180) * k, start.lat - dep.lat) * 180) / Math.PI;
+  const toStart = (Math.atan2((((start.lon - dep.lon + 900) % 360) - 180) * k, start.lat - dep.lat) * 180) / Math.PI;
   const turn = Math.abs(((dir - toStart + 540) % 360) - 180);
   if (dir == null || turn > 120 || dist < 2) return greatCircle([dep.lat, dep.lon], [start.lat, start.lon]);
   const lead = Math.min(30, dist / 3), h = (dir * Math.PI) / 180;
@@ -3019,6 +3032,10 @@ function updateSelectedRoute(a) {
   if (!sel) return;
   sel.last = a;
   if (!sel.behindLine) return;
+  a = asDrawn(a);
+  const by = 360 * Math.round((a.lon - sel.lon) / 360);
+  if (by) moveSelectedRoute(sel, by);
+  sel.lon = a.lon;
   const here = [a.lat, a.lon, a.alt_ft, !!a.on_ground];
   const fixedEnd = sel.fixed.length ? [sel.fixed[sel.fixed.length - 1]] : [];
   const tail = unwrapBack([...fixedEnd, ...recentPath(a, sel.fixedT), here]);
@@ -3051,6 +3068,7 @@ function updateSelectedRoute(a) {
     sel.arrMarker.setLatLng(ahead[ahead.length - 1]);  // at the longitude the line ends at, past ±180 if it crosses
   }
 }
+map.on("moveend", () => { if (trafficSel?.last) updateSelectedRoute(trafficSel.last); });
 map.on("mousemove", (e) => {
   map.getContainer().classList.toggle("over-traffic", !!trafficCanvas.nearest(e.layerPoint));
 });

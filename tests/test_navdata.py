@@ -78,3 +78,21 @@ def test_no_navigation_data_still_draws_airports_and_coordinates(tmp_path):
     nav = NavData(tmp_path, nav_dirs=[], download=False)
     r = nav.route("DCT 46N122W DCT", SEA, PDX)
     assert idents(r) == ["KSEA", "46N122W", "KPDX"]
+
+
+def test_same_name_on_another_continent_is_not_used_on_a_long_flight(tmp_path):
+    nav = NavData(tmp_path, nav_dirs=[], download=False)
+    nav.load()
+    nav._add("FARFX", "CA", 62.0, -112.0)  # within reach of a flight this long, but nowhere near its route
+    tpe, lax = {"ident": "RCTP", "lat": 25.08, "lon": 121.23}, {"ident": "KLAX", "lat": 33.94, "lon": -118.41}
+    r = nav.route("FARFX 39N160E 41N170E 41N160W", tpe, lax)
+    assert idents(r) == ["RCTP", "39N160E", "41N170E", "41N160W", "KLAX"]
+    assert r["unplaced"] == ["FARFX"]
+
+
+def test_an_airway_is_not_taken_for_a_beacon_of_the_same_name(tmp_path):
+    nav = NavData(tmp_path, nav_dirs=[], download=False)
+    nav.load()
+    nav._add("BTG", "US", 45.75, -122.59)
+    nav._add("A1", "US", 46.5, -122.5)
+    assert idents(nav.route("BTG A1 46N122W", SEA, PDX)) == ["KSEA", "BTG", "46N122W", "KPDX"]

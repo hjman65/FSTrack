@@ -213,6 +213,9 @@ class NavData:
             if tok in self.airways and points and points[-1]["key"] in self.airways[tok]:
                 airway = tok  # flown from the last point to the next one along this airway
                 continue
+            if AIRWAY.match(tok) and (tok in self.airways or not self.airways):
+                airway = None  # an airway that can't be followed, not the beacon that shares its name (A1)
+                continue
             keys = self.by_ident.get(tok)
             if not keys and PROCEDURE.match(tok) and i in (0, len(tokens) - 1):
                 keys = self.by_ident.get(PROCEDURE.match(tok)[1])  # SID or STAR: its fix
@@ -238,6 +241,7 @@ class NavData:
             airway = None
         if arr:
             add(arr["ident"], arr["lat"], arr["lon"])
+        _drop_spikes(points, unplaced)
         return {"points": [{k: v for k, v in p.items() if k != "key" and v is not None} for p in points],
                 "unplaced": unplaced, "source": self.source}
 
@@ -276,6 +280,24 @@ def _sane_leg(prev: dict, arr: dict | None) -> float:
     same name: a long way for an ocean crossing, but not past the destination by much."""
     to_arr = _dist(prev, (arr["lat"], arr["lon"])) if arr else 3000.0
     return max(600.0, to_arr * 1.3 + 250.0)
+
+
+def _drop_spikes(points: list[dict], unplaced: list[str]) -> None:
+    """Take out waypoints that send the line far off and back again: another place of the same name,
+    which on a long flight can be within reach. The worst goes first. Airports, and positions written in the route, are where they say they are."""
+    while True:
+        worst, most = None, 0.0
+        for i in range(1, len(points) - 1):
+            if not points[i]["key"]:
+                continue
+            a, p, b = ((q["lat"], q["lon"]) for q in points[i - 1:i + 2])
+            straight = _dist(a, b)
+            detour = _dist(a, p) + _dist(p, b) - straight
+            if detour > max(1000.0, straight) and detour > most:
+                worst, most = i, detour
+        if worst is None:
+            return
+        unplaced.append(points.pop(worst)["ident"])
 
 
 def _version(path: Path) -> int:
