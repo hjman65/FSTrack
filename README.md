@@ -17,7 +17,8 @@ your aircraft, its trail and live instruments. It also records each flight in yo
 - **Live flight page** with the route map, instruments, the flight's phases (taxi, takeoff, climb,
   cruise, descent, landing) with their times, a flown-vs-planned vertical profile and an event list.
 - **Live map** with dark, street and satellite layers, a follow-aircraft mode and an instrument strip
-  (ALT, AGL, IAS, GS, V/S, HDG). The menu folds away on the map; open it from the handle on the left.
+  (ALT, AGL, IAS, GS, V/S, HDG). On the map the menu is a strip of icons; the handle
+  beside it opens it to show the names, and moves what's on the map over.
 - **Automatic logbook.** FSTrack detects block off, takeoff, touchdown and block on without any button
   presses:
   - Departure and arrival airports come from the nearest airport in the public-domain
@@ -71,6 +72,12 @@ to switch maps and overlays on and off. FSTrack remembers your choices.
 | Streets   | OpenStreetMap                                                         |
 | Terrain   | OpenTopoMap                                                           |
 | Satellite | Esri World Imagery                                                    |
+
+**Airports.** Every airport in the world with an ICAO code is marked with it. Where codes would run into
+each other the bigger airport's shows; zoom in for the rest. Click one for a card with two tabs, both
+from SayIntentions.AI: its **ATC frequencies** and its **ATIS** written out. That needs your SayIntentions
+developer key in Settings, and a SayIntentions flight run on the PC since FSTrack started. Without them
+the card shows the airport's published frequencies instead, and says so.
 
 **Traffic**
 

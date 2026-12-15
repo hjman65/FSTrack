@@ -272,18 +272,24 @@ document.addEventListener("click", (e) => {
   const go = e.target instanceof Element ? e.target.closest("[data-goto]") : null;
   if (go) setView(go.dataset.goto);
 });
+// On the map views the menu is a strip of icons; the handle beside it opens it to show the names,
+// and the cards and panels on the map move over to make room. It stays as you left it.
+const NAV_KEY = "fstrack.navOpen";
+const navWidth = () => (document.body.classList.contains("nav-open") ? 236 : 64);
 function setNav(open) {
   document.body.classList.toggle("nav-open", open);
+  localStorage.setItem(NAV_KEY, open ? "1" : "");
   $("nav-handle").setAttribute("aria-expanded", String(open));
   $("nav-handle").setAttribute("aria-label", open ? "Close menu" : "Open menu");
 }
 $("nav-handle").addEventListener("click", () => setNav(!document.body.classList.contains("nav-open")));
-map.on("click", () => setNav(false));
+setNav(localStorage.getItem(NAV_KEY) === "1");
+document.querySelectorAll("#sidebar .tab").forEach((b) => { b.title = (b.querySelector(".long") || b.querySelector("span")).textContent; });
 function setView(v) {
   view = v;
   document.body.dataset.view = v;  // lets the phone layout hide map buttons behind panels
   document.body.classList.toggle("mapview", MAP_VIEWS.has(v));
-  setNav(false);
+  if (MAP_VIEWS.has(v)) $(v === "map" ? "livecards" : "sidecards").append($("airportcard"));
   const tab = v === "logflight" ? flightFrom : v;
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === tab));
   for (const id of VIEWS) $(`v-${id}`).classList.toggle("hidden", v !== id);
@@ -304,12 +310,12 @@ function setView(v) {
 // The flight card's tabs (flight details, instruments): the one last picked stays picked.
 const FC_TAB_KEY = "fstrack.cardTab";
 function showCardTab(pane) {
-  document.querySelectorAll(".fc-tab").forEach((b) => b.classList.toggle("active", b.dataset.pane === pane));
+  document.querySelectorAll("#flightcard .fc-tab").forEach((b) => b.classList.toggle("active", b.dataset.pane === pane));
   $("fc-pane-flight").classList.toggle("hidden", pane !== "flight");
   $("fc-pane-inst").classList.toggle("hidden", pane !== "inst");
   localStorage.setItem(FC_TAB_KEY, pane);
 }
-document.querySelectorAll(".fc-tab").forEach((b) => b.addEventListener("click", () => showCardTab(b.dataset.pane)));
+document.querySelectorAll("#flightcard .fc-tab").forEach((b) => b.addEventListener("click", () => showCardTab(b.dataset.pane)));
 showCardTab(localStorage.getItem(FC_TAB_KEY) === "inst" ? "inst" : "flight");
 
 $("follow").addEventListener("click", () => {
@@ -690,7 +696,7 @@ function shortDate(ts) {
 const hhmm = (sec) => `${Math.floor(sec / 3600)}:${pad(Math.floor((sec % 3600) / 60))}`;
 
 const LB_KEY = "fstrack.logbookPeriod";
-const LB_PAGE = 12;
+const lbPage = () => Math.max(12, Math.floor((innerHeight - 620) / 65));  // flights on a page: more on a tall window
 const lb = { q: "", ac: "", sim: "", days: Number(localStorage.getItem(LB_KEY) ?? 0), page: 0 };
 
 async function loadLogbook() {
@@ -758,14 +764,14 @@ function renderLogbook() {
     : `<p class="none">No flights in this period.</p>`;
 
   // The table, a page at a time
-  const pages = Math.max(1, Math.ceil(shown.length / LB_PAGE));
+  const perPage = lbPage(), pages = Math.max(1, Math.ceil(shown.length / perPage));
   lb.page = Math.min(lb.page, pages - 1);
-  const rows = shown.slice(lb.page * LB_PAGE, (lb.page + 1) * LB_PAGE);
+  const rows = shown.slice(lb.page * perPage, (lb.page + 1) * perPage);
   $("flights").innerHTML = rows.length ? rows.map(flightRow).join("")
     : `<tr class="empty-row"><td colspan="8">${all.length
       ? "No flights match. Try another period or clear the search."
       : "No flights yet. Taxi out in your sim and FSTrack will start logging automatically."}</td></tr>`;
-  $("lb-range").textContent = shown.length ? `${lb.page * LB_PAGE + 1}–${lb.page * LB_PAGE + rows.length} of ${shown.length}` : "";
+  $("lb-range").textContent = shown.length ? `${lb.page * perPage + 1}–${lb.page * perPage + rows.length} of ${shown.length}` : "";
   $("lb-prev").disabled = lb.page === 0;
   $("lb-next").disabled = lb.page >= pages - 1;
 }
@@ -810,6 +816,8 @@ async function showFlight(id) {
   if (view !== "logflight") flightFrom = view === "hangar" || view === "dashboard" ? view : "logbook";
   setView("logflight");
   selected = id;
+  logEnds = [f.dep_ident, f.arr_ident];
+  drawAirportCodes();
   const start = flightStart(f), end = flightEnd(f);
   const d = $("detail");
   d.innerHTML = `
@@ -850,33 +858,40 @@ async function showFlight(id) {
 
   logLayer.clearLayers();
   if (f.plan) drawRoute(f.plan.fixes, logLayer, { labels: false });
-  let pts = f.track.map((p) => [p[1], p[2]]);
+  // Longitudes continuous from the start, so a flight over the date line carries on past 180°.
+  let pts = unwrapFrom(f.track.map((p) => [p[1], p[2]]));
   // No line recorded (a flight imported from another tracker): the great circle between its
   // airports, faint and dashed, as that's not where it really went.
   if (pts.length < 2 && f.dep_lat != null && f.arr_lat != null) {
-    pts = greatCircle([f.dep_lat, f.dep_lon], [f.arr_lat, f.arr_lon]);
-    L.polyline(pts, { color: "#B4C1CF", weight: 2, opacity: 0.7, dashArray: "6 6", interactive: false }).addTo(logLayer);
-    L.circleMarker(pts[0], { radius: 6, color: "#5BD69A", fillOpacity: 1 }).bindTooltip(esc(f.dep_ident)).addTo(logLayer);
-    L.circleMarker(pts[pts.length - 1], { radius: 6, color: "#E5484D", fillOpacity: 1 }).bindTooltip(esc(f.arr_ident)).addTo(logLayer);
+    pts = unwrapFrom(greatCircle([f.dep_lat, f.dep_lon], [f.arr_lat, f.arr_lon]));
+    for (const sh of worldShifts(pts)) {
+      const line = shiftPts(pts, sh);
+      L.polyline(line, { color: "#B4C1CF", weight: 2, opacity: 0.7, dashArray: "6 6", interactive: false }).addTo(logLayer);
+      L.circleMarker(line[0], { radius: 6, color: "#5BD69A", fillOpacity: 1 }).bindTooltip(esc(f.dep_ident)).addTo(logLayer);
+      L.circleMarker(line[line.length - 1], { radius: 6, color: "#E5484D", fillOpacity: 1 }).bindTooltip(esc(f.arr_ident)).addTo(logLayer);
+    }
   } else if (pts.length) {
     // Colour the line by altitude so climbs and descents stand out.
     const maxAlt = Math.max(1, ...f.track.map((p) => p[3]));
     const minAlt = Math.min(...f.track.map((p) => p[3]));
-    for (let i = 1; i < f.track.length; i++) {
-      const frac = (f.track[i][3] - minAlt) / Math.max(1, maxAlt - minAlt);
-      L.polyline([pts[i - 1], pts[i]], { color: logColor(frac), weight: 3 }).addTo(logLayer);
+    const spot = f.landing && f.landing_vs_fpm != null && touchdownAt(f.track.map((p, i) => [...pts[i], p[3], p[7], p[0]]), f.landing);
+    for (const sh of worldShifts(pts)) {
+      const line = shiftPts(pts, sh);
+      for (let i = 1; i < f.track.length; i++) {
+        const frac = (f.track[i][3] - minAlt) / Math.max(1, maxAlt - minAlt);
+        L.polyline([line[i - 1], line[i]], { color: logColor(frac), weight: 3 }).addTo(logLayer);
+      }
+      L.circleMarker(line[0], { radius: 6, color: "#5BD69A", fillOpacity: 1 }).bindTooltip(esc(f.dep_ident || "Start")).addTo(logLayer);
+      L.circleMarker(line[line.length - 1], { radius: 6, color: "#E5484D", fillOpacity: 1 }).bindTooltip(esc(f.arr_ident || "End")).addTo(logLayer);
+      if (spot) L.marker([spot[0], spot[1] + sh], { icon: landingIcon(f.landing_vs_fpm, f.landing_g), interactive: false, pane: "loglanding" }).addTo(logLayer);
     }
-    L.circleMarker(pts[0], { radius: 6, color: "#5BD69A", fillOpacity: 1 }).bindTooltip(esc(f.dep_ident || "Start")).addTo(logLayer);
-    L.circleMarker(pts[pts.length - 1], { radius: 6, color: "#E5484D", fillOpacity: 1 }).bindTooltip(esc(f.arr_ident || "End")).addTo(logLayer);
-    const at = f.landing && f.landing_vs_fpm != null && touchdownAt(f.track.map((p) => [p[1], p[2], p[3], p[7], p[0]]), f.landing);
-    if (at) L.marker(at, { icon: landingIcon(f.landing_vs_fpm, f.landing_g), interactive: false, pane: "loglanding" }).addTo(logLayer);
   }
   if (pts.length) {
     // Keep the line clear of the panel: beside it on a computer, above it on a phone.
     const narrow = matchMedia("(max-width: 760px)").matches;
     map.fitBounds(L.latLngBounds(pts), narrow
       ? { paddingTopLeft: [24, 24], paddingBottomRight: [24, Math.min(d.offsetHeight, map.getSize().y * 0.6) + 24] }
-      : { paddingTopLeft: [520, 48], paddingBottomRight: [90, 48] });
+      : { paddingTopLeft: [navWidth() + 520, 48], paddingBottomRight: [90, 48] });
   }
 }
 
@@ -1097,12 +1112,13 @@ function renderHangar() {
     name: (a, b) => a.info.name.localeCompare(b.info.name),
   }[hangarSort];
   groups.sort((a, b) => (b.key === hangarCur) - (a.key === hangarCur) || by(a, b));
+  $("hg-grid").classList.toggle("solo", groups.length === 1);  // one aircraft gets the whole page
   $("hg-grid").innerHTML = groups.length ? groups.map(({ key, info, stats, regs }) => {
     const now = key && key === hangarCur;
     const last = stats.last;
     return `<div class="ac-card${now ? " now" : ""}" role="button" tabindex="0" data-ac="${esc(key)}" aria-label="${esc(info.name)}">
       ${photoBox(regs[0], info.kind, "cover")}
-      <div class="ac-top"><span class="ac-icon">${acIcon(info.kind)}</span>
+      <div class="ac-body"><div class="ac-top"><span class="ac-icon">${acIcon(info.kind)}</span>
         <div class="ac-id">${info.code || regs[0] ? `<span class="ac-code">${esc([info.code, regs[0]].filter(Boolean).join(" · "))}</span>` : ""}<span class="ac-kind">${esc(AC_KIND[info.kind] || "Aircraft")}</span></div>
         ${now ? `<span class="rating live">In the sim</span>` : ""}</div>
       <h3 class="ac-name">${esc(info.name)}</h3>
@@ -1114,7 +1130,7 @@ function renderHangar() {
       </dl>
       ${qualityBar(stats.quality, stats.landings)}
       <div class="ac-foot"><span>${last ? `Last flown ${shortDate(flightStart(last))} · ${esc(last.dep_ident || "????")} → ${esc(last.arr_ident || "????")}` : "Not flown yet"}</span>
-        <span>${esc(stats.sims.join(" · "))}</span></div>
+        <span>${esc(stats.sims.join(" · "))}</span></div></div>
     </div>`;
   }).join("") : `<div class="panel-card hg-empty"><h2>Your hangar is empty</h2>
       <p class="muted">Every aircraft you fly shows up here with its hours, flights and landings, as soon as FSTrack logs a flight in it.</p></div>`;
@@ -1311,6 +1327,8 @@ function stageLabel(i) {
 
 // The route boxes on the dashboard and live pages sit on a small still map with the same base
 // map as the live map (the one picked under Layers), made the first time the box is drawn.
+// They fill the window, so they're drawn again when their size changes.
+const pageSizes = new ResizeObserver(() => renderPages(true));
 function routeMapBase(el) {
   if (!el._mini) {
     el.innerHTML = `<div class="rm-tiles"></div><div class="rm-mark"></div><div class="rm-over"></div>`;
@@ -1320,6 +1338,7 @@ function routeMapBase(el) {
       inertia: false, worldCopyJump: false,
     }).setView([30, -40], 1);
     el._mini.attributionControl.setPrefix(false);
+    pageSizes.observe(el);
     el._size = "";
   }
   const name = baseLayers[localStorage.getItem("fstrack.base")] ? localStorage.getItem("fstrack.base") : "Dark";
@@ -1357,16 +1376,20 @@ function planView(plan, flight) {
     b[2] - extra(b[2] - f[2]), b[3] + extra(f[3] - b[3])];
 }
 
-// The whole world, still, for when there's no plan: as large as fits from 58°S to 78°N (or as far
-// as the aircraft is).
+// The whole world, still, for when there's no plan: filling the box, from 78°N to 58°S when it's
+// tall enough. A wider box loses some of the far north and south (never where the aircraft is),
+// and one wider still shows the world's sides twice.
+const WORLD_MAX_ASPECT = 2.3;
 function fitWorld(el, mini, lat, W, H) {
-  const s = Math.min(-58, Math.floor((lat - 3) / 5) * 5), n = Math.max(78, Math.ceil((lat + 3) / 5) * 5);
-  const key = `world ${s} ${n}`;
-  if (el._fit === key) return;
   const y = (la) => L.CRS.EPSG3857.latLngToPoint(L.latLng(la, 0), 0).y;  // of the world's 256 px at zoom 0
-  const top = y(n), bottom = y(s);
-  const zoom = Math.max(0, Math.log2(Math.min(W / 256, H / (bottom - top))));
-  mini.setView(L.CRS.EPSG3857.pointToLatLng(L.point(128, (top + bottom) / 2), 0), zoom, { animate: false });
+  const at = [y(Math.min(85, Math.ceil((lat + 3) / 5) * 5)), y(Math.max(-85, Math.floor((lat - 3) / 5) * 5))];
+  const scale = Math.max(1, Math.min(W / 256, (H * WORLD_MAX_ASPECT) / 256)), half = H / scale / 2;
+  let mid = (y(78) + y(-58)) / 2;
+  if (at[0] < mid - half) mid = at[0] + half;
+  else if (at[1] > mid + half) mid = at[1] - half;
+  const key = `world ${mid.toFixed(2)}`;
+  if (el._fit === key) return;
+  mini.setView(L.CRS.EPSG3857.pointToLatLng(L.point(128, mid), 0), Math.log2(scale), { animate: false });
   el._fit = key;
 }
 
@@ -1511,7 +1534,7 @@ function renderDashboard() {
   }
 
   // Recent flights
-  const recent = flightsCache.slice(0, 6);
+  const recent = flightsCache.slice(0, Math.max(6, Math.floor((innerHeight - 400) / 72)));  // as many as fit
   const html = recent.length ? recent.map((f) => `<button type="button" data-id="${f.id}">
       <span class="r">${esc(f.dep_ident || "????")} → ${esc(f.arr_ident || "????")}</span><span class="x">${ratingChip(f)}</span>
       <span class="m">${shortDate(flightStart(f))} · ${esc(f.aircraft || "Unknown")}</span>
@@ -1522,6 +1545,11 @@ function renderDashboard() {
 $("dash-recent").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-id]");
   if (b) showFlight(+b.dataset.id);
+});
+let resizeTimer = null;
+addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { renderPages(true); if (view === "logbook") renderLogbook(); }, 150);
 });
 $("dash-open-map").addEventListener("click", () => setView("map"));
 $("dash-import").addEventListener("click", () => { setView("plan"); $("sb-import").click(); });
@@ -2183,7 +2211,7 @@ function renderPlanView(fit) {
   airportCard("apt-arr", "Arrival", p.destination);
   if (fit) {
     const b = L.latLngBounds(p.fixes.map((f) => [f.lat, f.lon]));
-    if (b.isValid()) map.fitBounds(b, { paddingTopLeft: [520, 48], paddingBottomRight: [90, 48] });
+    if (b.isValid()) map.fitBounds(b, { paddingTopLeft: [navWidth() + 520, 48], paddingBottomRight: [90, 48] });
   }
 }
 
@@ -2371,6 +2399,135 @@ async function refreshRunways() {
   drawRunways();
 }
 onMapMoved(refreshRunways, 500);
+
+// ----------------------------------------------------------- airport codes
+// Every airport with an ICAO code, as a dot with the code under it. Where they'd run into each
+// other the bigger airport's is shown, and the others as you zoom in. Clicking one opens its card.
+let airportCodes = [];  // [code, lat, lon, size (0 large - 3 seaplane base)], biggest first
+const CODE_MIN_ZOOM = [0, 5, 7, 8];  // by size
+const MAX_CODES = 900;
+map.createPane("apcodes").style.zIndex = 610;  // over lines and markers, under traffic
+const codesBox = L.DomUtil.create("div", "ap-codes leaflet-zoom-hide", map.getPane("apcodes"));
+const CodesLayer = L.Layer.extend({
+  onAdd() { codesBox.hidden = false; loadAirportCodes(); drawAirportCodes(); },
+  onRemove() { codesBox.hidden = true; },
+});
+const codesLayer = new CodesLayer();
+let codesLoading = false;
+let logEnds = [];  // the logbook flight on the map: its airports
+async function loadAirportCodes() {
+  if (airportCodes.length || codesLoading) return;
+  codesLoading = true;
+  try { const r = await fetch("api/airport-codes"); if (r.ok) airportCodes = await r.json(); } catch {}
+  codesLoading = false;
+  if (airportCodes.length) drawAirportCodes();
+  else setTimeout(loadAirportCodes, 5000);  // FSTrack is still loading (or downloading) its airport data
+}
+function drawAirportCodes() {
+  if (!map.hasLayer(codesLayer)) return;
+  const z = map.getZoom(), view_ = map.getBounds().pad(0.25), mid = map.getCenter().lng;
+  const [s, n, w, e] = [view_.getSouth(), view_.getNorth(), view_.getWest(), view_.getEast()];
+  const gap = z < 5 ? 14 : 4, cells = new Map(), out = [];  // cells: what's taken, by 64 px squares
+  // Your route's airports (or the logbook flight's) and the one you clicked come first, at any zoom.
+  const f = lastSnapshot?.flight;
+  const mine = new Set([airportSel?.code, ...(view === "logflight" ? logEnds : [currentPlan?.origin?.icao, currentPlan?.destination?.icao, f?.flight_id && f.dep_ident])]);
+  for (const [code, lat, lon0, size] of [...airportCodes.filter((a) => mine.has(a[0])), ...airportCodes.filter((a) => !mine.has(a[0]))]) {
+    if (z < CODE_MIN_ZOOM[size] && !mine.has(code)) break;  // biggest first: the rest are smaller still
+    if (lat < s || lat > n) continue;
+    const lon = lon0 + shiftNear(lon0, mid);
+    if (lon < w || lon > e) continue;
+    const p = map.latLngToLayerPoint([lat, lon]);
+    const box = [p.x - 18 - gap, p.y - 5 - gap, p.x + 18 + gap, p.y + 19 + gap];
+    const [x0, y0, x1, y1] = box.map((v) => Math.floor(v / 64));
+    let free = true;
+    for (let x = x0; x <= x1 && free; x++) for (let y = y0; y <= y1 && free; y++) {
+      free = !(cells.get(`${x},${y}`) || []).some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1]);
+    }
+    if (!free) continue;
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+      const k = `${x},${y}`;
+      if (cells.has(k)) cells.get(k).push(box); else cells.set(k, [box]);
+    }
+    out.push(`<button type="button" tabindex="-1" data-code="${esc(code)}" class="s${size}${code === airportSel?.code ? " on" : ""}" style="left:${Math.round(p.x)}px;top:${Math.round(p.y)}px"><i></i>${esc(code)}</button>`);
+    if (out.length >= MAX_CODES) break;
+  }
+  codesBox.innerHTML = out.join("");
+}
+onMapMoved(drawAirportCodes, 150);
+codesBox.addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-code]");
+  // An aircraft over the code goes first, and a drag that happens to end on a code isn't a click.
+  if (!b || map.dragging.moved() || (view === "map" && trafficCanvas.nearest(map.mouseEventToLayerPoint(e)))) return;
+  e.stopPropagation();
+  openAirport(b.dataset.code);
+});
+
+// The card of the airport you clicked: frequencies and ATIS, both from SayIntentions.
+let airportSel = null;  // { code, info (FSTrack's own airport data), si (SayIntentions' answer) }
+const AP_TAB_KEY = "fstrack.airportTab";
+let apTab = localStorage.getItem(AP_TAB_KEY) === "atis" ? "atis" : "freq";
+const getJson = (url) => fetch(url).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+function openAirport(code) {
+  const sel = airportSel = { code, info: undefined, si: undefined };
+  codesBox.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.code === code));
+  $("airportcard").classList.remove("hidden");
+  $("airportcard").scrollTop = 0;
+  renderAirport();
+  getJson(`api/airports/${encodeURIComponent(code)}`).then((d) => { sel.info = d; if (airportSel === sel) renderAirport(); });
+  loadAirportSI(sel);
+}
+async function loadAirportSI(sel) {
+  const d = STANDALONE ? { problem: "pc" } : await getJson(`api/sayintentions/airport/${encodeURIComponent(sel.code)}`);
+  sel.si = d || sel.si || { problem: "FSTrack didn't answer." };
+  if (airportSel === sel) renderAirport();
+}
+setInterval(() => { if (airportSel && !document.hidden && MAP_VIEWS.has(view)) loadAirportSI(airportSel); }, 60000);
+function closeAirport() {
+  if (!airportSel) return;
+  airportSel = null;
+  $("airportcard").classList.add("hidden");
+  codesBox.querySelector("button.on")?.classList.remove("on");
+}
+function renderAirport() {
+  const { code, info, si: d } = airportSel;
+  $("ap-code").textContent = code;
+  $("ap-name").textContent = info ? [info.name, info.municipality, info.country].filter(Boolean).join(" · ") : "";
+  document.querySelectorAll(".ap-tabs .fc-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.ap === apTab);
+    b.setAttribute("aria-selected", String(b.dataset.ap === apTab));
+  });
+  const why = {
+    key: `Add your SayIntentions developer key in <button class="linkbtn" data-goto="settings" type="button">Settings</button> to see this airport's frequencies and ATIS.`,
+    flight: "Start a SayIntentions flight on this PC once, so FSTrack can look up airports with your account.",
+    pc: "Frequencies and ATIS come from SayIntentions on your PC. Connect to FSTrack there to see them.",
+  };
+  const problem = d?.problem ? `<p class="muted small">${why[d.problem] || esc(d.problem)}</p>` : "";
+  let html;
+  if (!d) html = `<p class="muted small">Asking SayIntentions…</p>`;
+  else if (apTab === "atis") {
+    html = problem || (d.atis ? `<p class="ap-atis">${esc(d.atis)}</p>` : `<p class="muted small">SayIntentions has no ATIS for ${esc(code)}.</p>`)
+      + (d.active_runway ? `<div class="ap-freq"><span>Runway in use</span><b>${esc(d.active_runway)}</b></div>` : "")
+      + (d.metar ? `<p class="mono small muted">${esc(d.metar)}</p>` : "");
+  } else {
+    const row = (name, f) => `<div class="ap-freq"><span>${esc(name)}</span><b>${esc(siFreq(f))}</b></div>`;
+    const comms = (d.comms || []).slice().sort((a, b) => siRank(a.type) - siRank(b.type));
+    if (comms.length) html = comms.map((c) => row(c.callsign || c.type, c.freq)).join("");
+    else {
+      // Nothing from SayIntentions: the airport's published frequencies, and say so.
+      const real = (info?.freqs || []).slice().sort((a, b) => siRank(a.type) - siRank(b.type));
+      html = (problem || `<p class="muted small">SayIntentions has no frequencies for ${esc(code)}.</p>`)
+        + (real.length ? `<h3 class="si-h">Published frequencies (not from SayIntentions)</h3>${real.map((f) => row(f.description || f.type, f.mhz)).join("")}` : "");
+    }
+  }
+  if ($("ap-body")._html !== html) { $("ap-body").innerHTML = html; $("ap-body")._html = html; }
+}
+document.querySelectorAll(".ap-tabs .fc-tab").forEach((b) => b.addEventListener("click", () => {
+  apTab = b.dataset.ap;
+  localStorage.setItem(AP_TAB_KEY, apTab);
+  if (airportSel) renderAirport();
+}));
+$("ap-close").addEventListener("click", closeAirport);
+addOverlay(codesLayer, "Airport codes", true);
 
 // --------------------------------------------------------------- OFP modal
 function openOfp(url) {
@@ -2628,7 +2785,7 @@ trafficCanvas.getPane().firstChild?.style.setProperty("pointer-events", "none");
 let trafficSel = null;
 map.on("click", (e) => {
   const h = view === "map" ? trafficCanvas.nearest(e.layerPoint) : null;
-  if (!h) { closeTrafficCard(); return; }
+  if (!h) { closeTrafficCard(); closeAirport(); return; }
   trafficSel = { id: h.a.id, kind: h.style.kind, color: h.style.color };
   $("tc-plan").classList.add("hidden");
   fillTrafficCard(h.a, trafficSel);
@@ -2700,6 +2857,18 @@ const TRAIL_REFRESH_MS = 3000;
 
 // Make a line's longitudes continuous, working back from its last point (where the aircraft is,
 // at its real longitude), so a line over the date line doesn't jump across the map.
+function unwrapFrom(pts) {
+  for (let i = 1; i < pts.length; i++) pts[i][1] += 360 * Math.round((pts[i - 1][1] - pts[i][1]) / 360);
+  return pts;
+}
+// The copies of the world to draw a line on: its own, and the next one over when it runs past the
+// date line, so that its far end is also at its real place.
+function worldShifts(pts) {
+  const lons = pts.map((p) => p[1]), shifts = [0];
+  if (lons.some((l) => l > 180)) shifts.push(-360);
+  if (lons.some((l) => l < -180)) shifts.push(360);
+  return shifts;
+}
 function unwrapBack(pts) {
   for (let i = pts.length - 2; i >= 0; i--) {
     const next = pts[i + 1][1];

@@ -149,8 +149,26 @@
           <div><dt>V/S</dt><dd id="tc-vs">—</dd></div>
         </dl>
       </div>
+
+      <!-- The airport you clicked on the map: its frequencies and ATIS, from SayIntentions -->
+      <div id="airportcard" class="card fc hidden">
+        <div class="fc-top">
+          <span class="phase airport">Airport</span>
+          <button id="ap-close" class="iconbtn" title="Close (or click an empty part of the map)" aria-label="Close">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="ap-code" class="fc-code"></div>
+        <div id="ap-name" class="fc-note"></div>
+        <div class="fc-tabs ap-tabs" role="tablist">
+          <button class="fc-tab" role="tab" data-ap="freq" type="button">ATC Frequencies</button>
+          <button class="fc-tab" role="tab" data-ap="atis" type="button">ATIS</button>
+        </div>
+        <div id="ap-body" class="ap-body"></div>
+      </div>
       </div>
     </section>
+    <!-- Where the airport card goes on the flight plan and logbook maps: beside their panel -->
+    <div id="sidecards" class="livecards side mapui-only"></div>
 
     <!-- Flight plan: the panel on the left, the route on the map -->
     <section id="v-plan" class="view mapui hidden">
@@ -200,7 +218,7 @@
 
         <section aria-label="Totals" class="tiles" id="dash-tiles"></section>
 
-        <div class="cols">
+        <div class="cols fill">
           <section aria-label="Current flight" class="panel-card flush grow2" id="dash-active"></section>
           <section aria-label="Recent flights" class="panel-card grow1">
             <div class="pc-head"><h2>Recent flights</h2><button class="linkbtn" data-goto="logbook" type="button">View logbook</button></div>
@@ -225,7 +243,7 @@
           </div>
         </header>
 
-        <div class="cols">
+        <div class="cols fill">
           <section aria-label="Route" class="panel-card flush mapcard grow3">
             <div id="lf-route" class="routemap tall"></div>
             <div class="mapcard-chips"><span id="lf-pos" class="mchip"></span><span id="lf-next" class="mchip hidden"></span></div>
@@ -306,7 +324,7 @@
 
         <div id="lb-summary" class="summary"></div>
 
-        <div class="cols">
+        <div class="cols fill">
           <section aria-label="Hours by month" class="panel-card grow2">
             <div class="pc-head"><h2>Hours by month</h2><span class="muted small">Last 6 months</span></div>
             <div id="lb-months" class="bars"></div>

@@ -108,3 +108,26 @@ def test_acars(si):
     assert s.send_acars("  request   pdc  ")["sent"] == "request pdc"
     name, q, _ = fake.calls[-1]
     assert name == "sayAs" and q["channel"] == "ACARS_IN" and q["message"] == "request pdc" and q["message_type"] == "telex"
+
+
+def test_any_airport_looked_up_and_cached(si):
+    s, fake, clock, key = si
+    d = s.airport("ksea")
+    assert d["problem"] is None and d["atis"].startswith("Information Bravo") and d["active_runway"] == "16L"
+    assert d["comms"] == [{"type": "TWR", "freq": "119.9", "callsign": "Seattle Tower"}]
+    assert "PILOTKEY" not in repr(d)
+    s.airport("KSEA")
+    assert len([1 for n, *_ in fake.calls if n == "getWX"]) == 1
+    fake.flight = {}  # the flight ended: your account is still known
+    clock.t += 200
+    assert s.airport("KSEA")["problem"] is None
+    key["v"] = ""
+    assert s.airport("KSEA")["problem"] == "key"
+    with pytest.raises(ValueError):
+        s.airport("../x")
+
+
+def test_airport_lookup_needs_a_flight_first(si):
+    s, fake, _, _ = si
+    fake.flight = {}
+    assert s.airport("KSEA")["problem"] == "flight" and fake.calls == []

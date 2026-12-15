@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -72,6 +73,7 @@ class SayIntentions:
         self._lock = threading.Lock()
         self._flight: dict | None = None
         self._api_key = ""
+        self._last_key = ""  # kept after a flight ends, so airports can still be looked up
         self._flight_id = None
         self._flight_at = float("-inf")
         self._comms: list[dict] = []
@@ -86,6 +88,7 @@ class SayIntentions:
         self._wx_at = float("-inf")
         self._airspace: dict | None = None
         self._airspace_at = float("-inf")
+        self._looked_up: dict[str, tuple[float, dict]] = {}  # airports clicked on the map: code -> (when, what)
 
     @staticmethod
     def _read_flight_file() -> dict | None:
@@ -116,9 +119,10 @@ class SayIntentions:
         if fid != self._flight_id:  # a new SayIntentions flight: a fresh transcript
             self._flight_id, self._comms, self._comms_at, self._squawk = fid, [], float("-inf"), None
         self._flight, self._api_key = out, str(d.get("api_key") or "")
+        self._last_key = self._api_key or self._last_key
 
     def _sapi(self, name: str, **params):
-        q = urllib.parse.urlencode({"api_key": self._api_key, **params})
+        q = urllib.parse.urlencode({"api_key": self._api_key or self._last_key, **params})
         return self._get(f"{SAPI_URL}{name}?{q}", headers={"X-Developer-Key": self._dev_key()}, timeout=6.0)
 
     def _load_comms(self) -> None:
@@ -175,7 +179,10 @@ class SayIntentions:
             return
         if not isinstance(d, dict) or d.get("error"):
             return
-        out = {}
+        self._wx = self._parse_wx(d)
+
+    def _parse_wx(self, d: dict) -> dict:
+        out: dict = {}
         for a in d.get("airports") or []:
             code = str(a.get("airport") or "").upper()
             if not code:
@@ -189,7 +196,42 @@ class SayIntentions:
             code = str(c.get("airport") or "").upper()
             if code in out and c.get("freq"):
                 out[code]["comms"].append({"type": c.get("type") or "", "freq": str(c.get("freq")), "callsign": c.get("callsign") or ""})
-        self._wx = out
+        return out
+
+    def airport(self, code: str) -> dict:
+        """One airport's ATIS and frequencies, any airport in the world (clicked on the map).
+        `problem` says why there's nothing: "key" (no developer key), "flight" (your account isn't
+        known until a SayIntentions flight has run), or a message."""
+        code = str(code or "").strip().upper()
+        if not re.fullmatch(r"[A-Z0-9]{3,4}", code):
+            raise ValueError("Not an airport code.")
+        empty = {"code": code, "problem": None, "atis": "", "metar": "", "active_runway": "", "comms": []}
+        with self._lock:
+            now = self._clock()
+            if not self._dev_key():
+                return {**empty, "problem": "key"}
+            if now - self._flight_at >= FLIGHT_EVERY_S:
+                self._flight_at = now
+                self._load_flight()
+            if not self._last_key:
+                return {**empty, "problem": "flight"}
+            at, known = self._looked_up.get(code, (float("-inf"), None))
+            if known is not None and now - at < WX_EVERY_S:
+                return known
+            try:
+                d = self._sapi("getWX", icao=code, with_comms=1)
+            except urllib.error.HTTPError as exc:
+                return {**empty, "problem": "SayIntentions refused the developer key: check it in Settings."
+                        if exc.code in (401, 403) else f"SayIntentions answered with an error ({exc.code})."}
+            except Exception:  # noqa: BLE001 - offline, or SayIntentions is down
+                return {**empty, "problem": "SayIntentions didn't answer. Try again in a moment."}
+            if not isinstance(d, dict) or d.get("error"):
+                return {**empty, "problem": str(d.get("error"))[:200] if isinstance(d, dict) else "SayIntentions didn't answer."}
+            out = {**empty, **self._parse_wx(d).get(code, {})}
+            if len(self._looked_up) > 200:
+                self._looked_up.clear()
+            self._looked_up[code] = (now, out)
+            return out
 
     def _load_airspace(self) -> None:
         pos = self._position()

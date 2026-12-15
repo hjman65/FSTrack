@@ -84,6 +84,7 @@ class StandaloneApi:
             ("GET", r(r"/api/simbrief/dispatch"), lambda q, b: {"url": simbrief.dispatch_url(None, None)}),
             ("GET", r(r"/api/airports/(?P<code>[^/]+)/diagram"), self.diagram),
             ("GET", r(r"/api/airports/(?P<code>[^/]+)"), self.airport),
+            ("GET", r(r"/api/airport-codes"), lambda q, b: self.airports.icao_codes()),
             ("GET", r(r"/api/runways"), lambda q, b: [x.to_dict() for x in self.airports.runways_in(*_box(q))]),
             ("GET", r(r"/api/diagrams"), self.diagrams_in),
             ("GET", r(r"/api/wx/radar"), lambda q, b: self._wx(self.weather.radar)),

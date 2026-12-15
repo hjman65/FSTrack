@@ -170,6 +170,13 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     async def sayintentions_status() -> dict:
         return await asyncio.to_thread(sayintentions.status)
 
+    @app.get("/api/sayintentions/airport/{code}")
+    async def sayintentions_airport(code: str) -> dict:
+        try:
+            return await asyncio.to_thread(sayintentions.airport, code)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.post("/api/sayintentions/acars")
     async def sayintentions_acars(body: dict) -> dict:
         try:
@@ -254,6 +261,10 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
         if a is None:
             raise HTTPException(404, "airport not found")
         return a.to_dict(full=True)
+
+    @app.get("/api/airport-codes")
+    def airport_codes() -> list[list]:
+        return airports.icao_codes() if airports else []
 
     @app.get("/api/runways")
     def runways(south: float, west: float, north: float, east: float) -> list[dict]:

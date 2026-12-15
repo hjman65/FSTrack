@@ -94,16 +94,31 @@ nav { display: flex; flex-direction: column; gap: 4px; }
 .chip.update { align-self: flex-start; margin-top: 4px; border-color: color-mix(in srgb, var(--good) 60%, transparent); color: var(--good);
   background: rgba(91, 214, 154, .08); }
 
-/* On the map views the sidebar folds away behind a handle on the left and opens over the map. */
-.nav-handle { position: fixed; left: 0; top: 50%; transform: translateY(-50%); z-index: 1100; width: 26px; height: 88px; padding: 0;
-  border: 1px solid var(--line-2); border-left: 0; border-radius: 0 10px 10px 0; background: var(--overlay);
+/* On the map views the sidebar is a strip of icons. The handle beside it opens it to show the names,
+   and whatever is on the left of the map moves over with it (--nav-w is how much it takes up). */
+body { --nav-w: 0px; }
+.nav-handle { position: fixed; left: var(--nav-w); top: 50%; transform: translateY(-50%); z-index: 1100; width: 20px; height: 72px; padding: 0;
+  border: 1px solid var(--line-2); border-left: 0; border-radius: 0 10px 10px 0; background: var(--side); color: var(--muted);
   display: none; align-items: center; justify-content: center; transition: left .22s ease; }
-.nav-handle span { width: 4px; height: 32px; border-radius: 2px; background: var(--muted); }
-.nav-handle:hover span { background: var(--text); }
-body.mapview .nav-handle { display: flex; }
-body.mapview #sidebar { transform: translateX(-100%); }
-body.mapview.nav-open #sidebar { transform: none; box-shadow: 12px 0 32px rgba(0, 0, 0, .4); }
-body.mapview.nav-open .nav-handle { left: var(--side-w); background: var(--side); }
+.nav-handle span { width: 7px; height: 7px; border: solid currentColor; border-width: 2px 2px 0 0; transform: translateX(-2px) rotate(45deg); }
+.nav-open .nav-handle span { transform: translateX(2px) rotate(-135deg); }
+.nav-handle:hover { color: var(--text); }
+@media (min-width: 761px) {
+  body.mapview { --nav-w: 64px; }
+  body.mapview.nav-open { --nav-w: var(--side-w); }
+  body.mapview .nav-handle { display: flex; }
+  body.mapview #sidebar { width: var(--nav-w); box-sizing: border-box; overflow: hidden; transition: width .22s ease; }
+  body.mapview:not(.nav-open) #sidebar { padding-left: 10px; padding-right: 10px; }
+  body.mapview:not(.nav-open) .brand { padding: 0 8px; }
+  body.mapview:not(.nav-open) .brand-name, body.mapview:not(.nav-open) .tab > span, body.mapview:not(.nav-open) #conn span,
+  body.mapview:not(.nav-open) .ss-label, body.mapview:not(.nav-open) .ss-sub, body.mapview:not(.nav-open) .ss-foot,
+  body.mapview:not(.nav-open) .chip.update { display: none; }
+  body.mapview:not(.nav-open) .tab { position: relative; justify-content: center; padding: 0; }
+  body.mapview:not(.nav-open) .tab svg { width: 20px; height: 20px; }
+  body.mapview:not(.nav-open) .live-dot { position: absolute; top: 8px; right: 8px; margin: 0; }
+  body.mapview:not(.nav-open) #conn { justify-content: center; }
+  body.mapview #sidebar :is(.brand-name, .tab, .ss-sub, .pill) { white-space: nowrap; }
+}
 
 /* -------------------------------------------------------------------- main */
 /* Not position: fixed, so modals and toasts in here can sit above the sidebar. */
@@ -116,8 +131,7 @@ body:not(.mapview) .mapui-only { display: none !important; }
 
 /* -------------------------------------------------------------- pages */
 .page { position: absolute; inset: 0 0 0 var(--side-w); z-index: 1050; overflow-y: auto; background: var(--bg); padding: 32px 40px 48px; }
-.page-inner { max-width: 1160px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
-.page-inner.narrow { max-width: 760px; }
+.page-inner { min-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px; }
 .page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 4px; }
 .ph-text { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .page-head h1 { font-size: 34px; letter-spacing: -0.02em; line-height: 1.15; }
@@ -192,6 +206,9 @@ body:not(.mapview) .mapui-only { display: none !important; }
 .routemap.world { height: auto; aspect-ratio: 16 / 9; }  /* no plan: the whole world, once */
 .routemap { overflow: hidden; isolation: isolate; }
 .routemap .rm-tiles { position: absolute; inset: 0; background: var(--ocean); z-index: 0; }
+/* At in-between zoom levels thin lines would show between the tiles: a pixel of overlap hides them
+   (with normal blending, as Leaflet otherwise adds up the brightness where tiles overlap). */
+.routemap .rm-tiles .leaflet-tile { width: 257px !important; height: 257px !important; mix-blend-mode: normal !important; }
 .routemap .rm-over { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
 .routemap .rm-tiles .leaflet-control-attribution { font-size: 9.5px; line-height: 1.5; padding: 0 5px;
   background: rgba(11, 17, 23, 0.7); color: var(--muted); pointer-events: auto; }
@@ -301,7 +318,7 @@ body:not(.mapview) .mapui-only { display: none !important; }
 .filters { flex-direction: row; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 16px; }
 .filters label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
 .f-search { flex: 3 1 240px; } .f-sel { flex: 1 1 160px; }
-input[type="search"], input[type="text"], select { box-sizing: border-box; height: 44px; padding: 0 14px; border-radius: 8px;
+input[type="search"], input[type="text"], input[type="password"], select { box-sizing: border-box; height: 44px; padding: 0 14px; border-radius: 8px;
   border: 1px solid var(--line-2); background: var(--bg); color: var(--text); font: 14px var(--sans); min-width: 0; }
 input:focus, select:focus { outline: none; border-color: var(--accent); }
 .seg { display: flex; border: 1px solid var(--line-2); border-radius: 8px; overflow: hidden; }
@@ -469,10 +486,32 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .phase.vatsim { color: var(--good); }
 .phase.simtraffic { color: var(--accent); }
 
-.livecards { position: absolute; z-index: 500; top: 16px; left: 40px; width: 352px; max-height: calc(100% - 32px);
+.livecards { position: absolute; z-index: 500; top: 16px; left: calc(var(--nav-w) + 36px); transition: left .22s ease; width: 352px; max-height: calc(100% - 32px);
   display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
 .livecards > .card { position: relative; flex: none; pointer-events: auto; }
-#flightcard, #trafficcard { padding: 14px 18px 12px; overflow: hidden; }
+.livecards.side { left: calc(var(--nav-w) + 36px + 440px + 12px); }
+#flightcard, #trafficcard, #airportcard { padding: 14px 18px 12px; overflow: hidden; }
+#airportcard { overflow-y: auto; flex: 0 1 auto; min-height: 150px; border-color: var(--accent-line); }
+.phase.airport { color: var(--accent); }
+.ap-tabs { margin-top: 12px; }
+.ap-tabs .fc-tab { flex: 1; padding: 6px 10px; }
+.ap-body { margin: 10px 0 4px; }
+.ap-body p { margin: 8px 0; line-height: 1.5; overflow-wrap: anywhere; }
+.ap-body .ap-atis { font-size: 14px; }
+.ap-freq { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line);
+  font-size: 13.5px; color: var(--text-2); }
+.ap-freq:last-child { border-bottom: 0; }
+.ap-freq b { font: 600 14px var(--mono); color: var(--text); white-space: nowrap; }
+
+/* Airport codes on the map */
+.ap-codes button { position: absolute; transform: translate(-50%, -5px); display: flex; flex-direction: column; align-items: center; gap: 1px;
+  padding: 2px 3px; border: 0; background: none; cursor: pointer; font: 600 11px/1.2 var(--mono); color: #C6D3E0; white-space: nowrap;
+  text-shadow: 0 0 3px #000, 0 0 3px #000, 0 0 2px #000; }
+.ap-codes i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); border: 1px solid #0B1117; box-sizing: border-box; }
+.ap-codes .s0 { color: #fff; }
+.ap-codes .s2, .ap-codes .s3 { color: #9FB0C1; font-weight: 500; }
+.ap-codes .s2 i, .ap-codes .s3 i { background: #8FA0B3; }
+.ap-codes button:hover, .ap-codes button.on { color: var(--accent); z-index: 1; }
 #trafficcard { overflow-y: auto; flex-shrink: 1; min-height: 0; border-color: #4A3A18; }
 #trafficcard .callsign { color: var(--warn-text); }
 .fc-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; }
@@ -528,7 +567,7 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
   font-size: 12px; text-align: center; letter-spacing: .06em; text-transform: uppercase; }
 
 /* Panels on the map (flight plan, a logbook flight) */
-.panel { top: 16px; left: 40px; bottom: 16px; width: 440px; display: flex; flex-direction: column; padding: 18px 20px; }
+.panel { top: 16px; left: calc(var(--nav-w) + 36px); transition: left .22s ease; bottom: 16px; width: 440px; display: flex; flex-direction: column; padding: 18px 20px; }
 .panel h2 { font-size: 20px; }
 .panel-head { display: flex; flex-direction: column; gap: 12px; }
 .panel-head .btn { padding: 0 12px; }
@@ -684,7 +723,7 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
 .legend .altkey { display: flex; align-items: center; gap: 6px; color: var(--muted); font: 11px var(--mono); }
 .legend .altkey b { display: block; width: 120px; height: 6px; border-radius: 3px; }
-.mapstatus { position: absolute; z-index: 600; left: 40px; bottom: 24px; padding: 8px 14px; border-radius: 22px;
+.mapstatus { position: absolute; z-index: 600; left: calc(var(--nav-w) + 36px); bottom: 24px; padding: 8px 14px; border-radius: 22px;
   background: var(--overlay); border: 1px solid var(--line); font-size: 12.5px; color: var(--text-2); }
 .metar-tip { max-width: 360px; white-space: normal; }
 .sigmet-raw { white-space: pre-wrap; font-size: 11px; max-height: 200px; overflow: auto; margin: 6px 0 0; }
@@ -760,7 +799,7 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .recent button:hover .r { color: var(--accent); }
 
 .bars > div { align-items: center; }
-.bars i { max-width: 46px; border-radius: 6px 6px 2px 2px; }
+.bars i { max-width: clamp(46px, 4vw, 110px); border-radius: 6px 6px 2px 2px; }
 
 /* Live flight: instruments as a readout, not a wall of boxes */
 .inst-col { gap: 20px; }
@@ -806,6 +845,40 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 /* Sidebar status: a footer, not another box */
 .side-status { border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 16px 10px 0; }
 
+/* ------------------------------------------------------- filling the window */
+/* The pages use the whole window, whatever its size: the full width, and on each page the part that
+   gains from it (the map, the chart, the photo) takes the height that's left over. */
+.cols.fill { flex: 1 1 auto; }
+.fill .routemap { flex: 1 0 260px; height: auto; aspect-ratio: auto; }
+.fill .routemap.tall { flex-basis: clamp(280px, 36vh, 460px); }
+.fill .inst-grid { flex: 1 1 auto; }
+.fill .inst { justify-content: center; }
+.fill .bars { flex: 1 0 170px; height: auto; grid-template-rows: minmax(0, 1fr); }
+#hangar-list { flex: 1 1 auto; }
+.ac-grid { grid-template-columns: repeat(auto-fit, minmax(max(300px, calc((100% - 96px) / 4)), 1fr)); }
+.ac-body { display: flex; flex-direction: column; gap: 12px; }
+.ac-photo.hero { width: 100%; box-sizing: border-box; max-height: 55vh; }
+/* Settings: as many columns as fit, up to three */
+.page-inner.narrow { display: block; min-height: 0; columns: 3 480px; column-gap: 64px; }
+.page-inner.narrow > .page-head { column-span: all; margin-bottom: 40px; }
+.page-inner.narrow > .panel-card { break-inside: avoid; margin-bottom: 40px; }
+@media (min-width: 1000px) {
+  /* A single aircraft: its photo fills the page, its figures beside it */
+  .ac-grid.solo { flex: 1 1 auto; grid-template-columns: minmax(0, 1fr); }
+  .solo .ac-card { flex-direction: row; gap: 48px; }
+  .solo .ac-photo.cover { flex: 2 1 0; width: auto; aspect-ratio: auto; min-height: 320px; margin: 0; }
+  .solo .ac-body { flex: 1 1 320px; justify-content: center; gap: 24px; }
+  .solo .ac-name { font-size: clamp(26px, 2vw, 44px); }
+  .solo .ac-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+  .solo .ac-stats dd { font-size: clamp(22px, 1.5vw, 34px); }
+}
+@media (min-width: 1700px) {
+  .page-head h1 { font-size: 40px; }
+  .tile b { font-size: 42px; } .tile b small { font-size: 19px; }
+  .inst-col.grow1 { flex-basis: 22vw; }
+  .inst b { font-size: clamp(28px, 1.7vw, 48px); } .inst b small { font-size: 16px; }
+}
+
 /* Android app without a PC: no sim, no live flight, no logbook (those are on the PC). */
 .standalone .pc-only, .standalone .sim-only { display: none !important; }
 .standalone #conn, .standalone #flightcard, .standalone #follow, .standalone #mapchip,
@@ -847,7 +920,7 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
   .ac-grid { gap: 36px; }
   .tile .sub { font-size: 12px; }
   .af-figs { gap: 16px; }
-  .routemap.tall { height: 280px; }
+  .routemap.tall { flex-basis: 280px; }
   .filters { padding: 12px; }
   .seg { flex: 1 1 100%; } .seg button { flex: 1; }
   .bars { height: 140px; gap: 8px; }
@@ -859,8 +932,8 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
   .mapchip { display: none; }
   .layers-btn { height: 40px; padding: 0 14px; }
   .layers-pop { top: 56px; right: 8px; max-height: calc(100% - 120px); }
-  .livecards { top: 8px; left: 8px; right: 112px; width: auto; max-height: calc(100% - 16px); gap: 8px; }
-  #flightcard, #trafficcard { padding: 12px 14px 10px; }
+  .livecards, .livecards.side { top: 8px; left: 8px; right: 112px; width: auto; max-height: calc(100% - 16px); gap: 8px; }
+  #flightcard, #trafficcard, #airportcard { padding: 12px 14px 10px; }
   .fc-top { flex-wrap: wrap; }
   .fc-code { font-size: 26px; }
   .fc-stats { margin: 10px -14px -10px; }
@@ -876,5 +949,7 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
   body[data-view="plan"] .leaflet-bottom, body[data-view="logflight"] .leaflet-bottom { display: none; }
 }
 @media (max-width: 420px) {
-  .livecards { right: 8px; top: 56px; max-height: calc(100% - 64px); }
+  .livecards, .livecards.side { right: 8px; top: 56px; max-height: calc(100% - 64px); }
+  /* The airport card is as wide as the screen: the map buttons would cover its frequencies. */
+  body:has(#airportcard:not(.hidden)) #map .leaflet-bottom.leaflet-right :is(.leaflet-control-zoom, .mapbtn) { display: none !important; }
 }

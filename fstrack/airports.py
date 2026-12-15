@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import logging
 import math
+import re
 import threading
 import urllib.request
 from dataclasses import dataclass, field
@@ -24,6 +25,7 @@ FILES = ("airports.csv", "runways.csv", "airport-frequencies.csv")
 TYPES = {"large_airport", "medium_airport", "small_airport", "seaplane_base", "heliport"}
 TYPE_RANK = {"large_airport": 0, "medium_airport": 1, "small_airport": 2, "seaplane_base": 3, "heliport": 4}
 MAX_BBOX_RUNWAYS = 1500
+ICAO_RE = re.compile(r"[A-Z]{4}")
 
 
 @dataclass(frozen=True)
@@ -196,6 +198,18 @@ class AirportDB:
     # ----------------------------------------------------------------- lookups
     def get(self, code: str) -> Airport | None:
         return self._by_code.get(code.strip().upper())
+
+    def icao_codes(self) -> list[list]:
+        """Every airport in the world with an ICAO code, for the map: [code, lat, lon, size] with size
+        0 (large) to 3 (seaplane base), the biggest first."""
+        found = []
+        for cell in list(self._grid.values()):
+            for a in cell:
+                if a.type != "heliport" and ICAO_RE.fullmatch(a.ident):
+                    longest = max((r.length_ft or 0 for r in a.runways), default=0)
+                    found.append((TYPE_RANK[a.type], -longest, a.ident, a))
+        found.sort(key=lambda x: x[:3])
+        return [[a.ident, round(a.lat, 4), round(a.lon, 4), rank] for rank, _, _, a in found]
 
     def nearest(self, lat: float, lon: float, max_nm: float = 4.0) -> Airport | None:
         """Closest airport within max_nm, preferring bigger airports on near-ties."""
