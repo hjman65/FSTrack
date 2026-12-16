@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__, simbrief
 from .airports import AirportDB
 from .diagrams import DiagramError, DiagramStore
+from .hangar import AlreadyThere, HangarError
 from .discord import DiscordPresence
 from .logbook import Logbook
 from .phone import TOKEN_COOKIE, PairError, PhoneServer
@@ -173,8 +174,8 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
 
     # ------------------------------------------------------------ settings
     @app.get("/api/sayintentions")
-    async def sayintentions_status() -> dict:
-        return await asyncio.to_thread(sayintentions.status)
+    async def sayintentions_status(brief: bool = False) -> dict:
+        return await asyncio.to_thread(sayintentions.running if brief else sayintentions.status)
 
     @app.get("/api/sayintentions/airport/{code}")
     async def sayintentions_airport(code: str) -> dict:
@@ -379,6 +380,41 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     def flights() -> list[dict]:
         return logbook.list_flights()
 
+    # ------------------------------------------------------------- hangar
+    hangar = service.tracker.hangar
+
+    def _hangar(change):
+        try:
+            return change()
+        except AlreadyThere as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except HangarError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/hangar")
+    def hangar_list() -> list[dict]:
+        return hangar.list()
+
+    @app.post("/api/hangar")
+    def hangar_add(body: dict) -> dict:
+        return _hangar(lambda: hangar.add(body.get("aircraft"), body.get("registration"), body.get("name")))
+
+    @app.put("/api/hangar")
+    def hangar_edit(body: dict) -> dict:
+        """body: from {aircraft, registration (left out: every one of that type)}, to {aircraft,
+        registration, name}, remember, merge (into one that's there already; else that's a 409)."""
+        old, new = body.get("from"), body.get("to")
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            raise HTTPException(400, "Which aircraft?")
+        return _hangar(lambda: hangar.edit(
+            old.get("aircraft"), old.get("registration"), new.get("aircraft"), new.get("registration"), new.get("name"),
+            remember=bool(body.get("remember", True)), merge=bool(body.get("merge"))))
+
+    @app.delete("/api/hangar")
+    def hangar_remove(aircraft: str, registration: str = "") -> dict:
+        _hangar(lambda: hangar.remove(aircraft, registration))
+        return {"removed": True}
+
     # Flights from other trackers' exports: previewed first, then added.
     def _import_parse(body: dict) -> dict:
         text, name = body.get("text"), str(body.get("name") or "")[:120]
@@ -398,13 +434,18 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
             existing = logbook.list_flights(limit=1_000_000)
             new = [f for f in got["flights"] if not importer.already_logged(f, existing)]
             return {"found": len(got["flights"]), "new": len(new), "complete": sum(f["status"] == "complete" for f in new),
-                    "skipped": got["skipped"], "columns": got["columns"], "sample": new[:6]}
+                    "skipped": got["skipped"], "columns": got["columns"], "sample": new[:6],
+                    "aircraft": importer.aircraft_in(new, hangar)}
         return await asyncio.to_thread(run)
 
     @app.post("/api/import")
     async def import_flights(body: dict) -> dict:
         def run() -> dict:
             got = _import_parse(body)
+            try:
+                importer.assign_aircraft(got["flights"], body.get("aircraft"), hangar)
+            except importer.ImportFileError as exc:
+                raise HTTPException(409, str(exc)) from exc
             only = settings is not None and settings.get().get("logbook_keep") == "complete"
             return {**importer.save(got["flights"], logbook, only_complete=only), "skipped": got["skipped"]}
         return await asyncio.to_thread(run)

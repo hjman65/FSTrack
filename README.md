@@ -34,7 +34,7 @@ your aircraft, its trail and live instruments. It also records each flight in yo
   - The logbook page has search, aircraft, simulator and period filters, hours by month, your most flown
     aircraft, and a Smooth / Normal / Firm / Hard rating for every landing.
 - **SayIntentions.AI.** While a SayIntentions flight runs on the PC, FSTrack shows what ATC has given
-  you (SID, STAR, runways, gate, squawk, takeoff and landing clearances) on the Live flight page, and
+  you (SID, STAR, runways, gate, squawk, takeoff and landing clearances) on an **ATC** page, whose tab is there only while it runs, and
   your gate on the map. With a personal SayIntentions developer key in Settings (from the **Developer
   Key** page of their pilot portal) you also get the radio transcript, each airport's ATIS and
   frequencies, the frequency for where you are, and ACARS: send datalink
@@ -42,13 +42,17 @@ your aircraft, its trail and live instruments. It also records each flight in yo
   on the PC and are only sent to SayIntentions.
 - **Import from other trackers** (Logbook → Import flights): CSV or JSON exports from Volanta, Little
   Navmap, SimToolkitPro or a spreadsheet. Columns are recognised by their usual names, you see what
-  was found before anything is added, and flights already in your logbook are skipped. Imported
+  was found before anything is added, and flights already in your logbook are skipped. For each aircraft in
+  the file you pick one from your hangar or leave it on auto-detect, which can be wrong. Imported
   flights have no recorded line, so the map shows the great circle between their airports.
 - **Only completed flights, if you like** (Settings → Logbook): keep every flight, or only those flown
   from one airport to another, dropping any that start in the air, end early or have an airport
   FSTrack can't name (shown as ????). Flights like that already in the logbook can be removed there too.
 - **Hangar** with every aircraft you've flown: hours, flights, distance and landings for each, and a page
   per aircraft with its hours by month, landing ratings, top routes, airports and recent flights.
+  Add aircraft yourself before flying them, and edit any of them: its type, registration and a name of your
+  own. Editing one changes its flights in the logbook, and later flights too if you leave that ticked, so an
+  aircraft the sim names oddly is logged your way from then on.
 - **Registrations and photos.** FSTrack logs the tail number of the livery you fly (MSFS `ATC ID`,
   X-Plane `acf_tailnum`) and shows a photo of the real aircraft with that registration, when there is
   one, in the hangar and the flight details. Photos come from [Planespotters.net](https://www.planespotters.net/),

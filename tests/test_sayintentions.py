@@ -1,3 +1,6 @@
+import json
+import os
+import time
 import urllib.parse
 
 import pytest
@@ -153,3 +156,28 @@ def test_airport_frequencies_say_what_each_is_for(si):
     tower, center = d["comms"]  # not the tower of the airport next door
     assert tower["freq"] == "119.9" and tower["sector"] == "RWY 16L/34R" and tower["name"] == "Seattle Tower"
     assert center["type"] == "CENTER" and center["lo"] == 18000
+
+
+def test_running_asks_nothing_online():
+    api = FakeSI()
+    clock = Clock()
+    si = SayIntentions(dev_key=lambda: "DEV", get_json=api, read_file=lambda: None, clock=clock)
+    assert si.running() == {"running": True} and api.calls == []
+    api.flight = {}
+    clock.t += 10
+    assert si.running() == {"running": False}
+
+
+def test_flight_file_left_behind_is_not_a_flight(tmp_path, monkeypatch):
+    path = tmp_path / "SayIntentionsAI" / "flight.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(FLIGHT), encoding="utf-8")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+
+    def client_closed(*_a, **_k):
+        raise OSError
+
+    assert SayIntentions(get_json=client_closed).running()["running"]
+    old = time.time() - 3600
+    os.utime(path, (old, old))
+    assert not SayIntentions(get_json=client_closed).running()["running"]

@@ -315,7 +315,7 @@ let firstFix = true;
 // ------------------------------------------------------------------ views
 // Pages (dashboard, live flight, logbook, settings) cover the map; the map views (live map,
 // flight plan, a logbook flight) show it, with the sidebar folded away behind a handle.
-const VIEWS = ["dashboard", "live", "map", "plan", "logbook", "hangar", "logflight", "settings"];
+const VIEWS = ["dashboard", "live", "map", "atc", "plan", "logbook", "hangar", "logflight", "settings"];
 const MAP_VIEWS = new Set(["map", "plan", "logflight"]);
 const PAGE_KEY = "fstrack.page";
 let view = null;
@@ -362,7 +362,8 @@ function setView(v) {
   if (v === "dashboard" || v === "live") renderPages(true);
   if (v === "plan") renderPlanView(true);
   if (v === "settings") { loadSettings(); loadPhone(); }
-  if (v === "live" || v === "map") pollSI();
+  if (v === "atc") { renderSI(); $("si-comms").scrollTop = $("si-comms").scrollHeight; }
+  if (v === "atc" || v === "map") pollSI();
   if (v !== "logflight") localStorage.setItem(PAGE_KEY, v);
 }
 
@@ -745,6 +746,7 @@ function onEvent(ev) {
 // ---------------------------------------------------------------- logbook
 let selected = null;
 let flightsCache = [];  // the logbook's flights, newest first
+let hangarCache = [];  // your aircraft, flown or added: [{ aircraft, registration, name, flights }]
 const flightStart = (f) => f.block_off || f.takeoff;
 const flightEnd = (f) => f.block_on || f.landing;
 const blockSecs = (f) => { const a = flightStart(f), b = flightEnd(f); return a && b ? Math.max(0, b - a) : 0; };
@@ -770,7 +772,11 @@ const lbPage = () => Math.max(12, Math.floor((innerHeight - 620) / 65));  // fli
 const lb = { q: "", ac: "", sim: "", days: Number(localStorage.getItem(LB_KEY) ?? 0), page: 0 };
 
 async function loadLogbook() {
-  try { flightsCache = await (await fetch("api/flights")).json(); } catch { return; }
+  try {
+    const [fl, hg] = await Promise.all([fetch("api/flights"), fetch("api/hangar").catch(() => null)]);
+    flightsCache = await fl.json();
+    if (hg?.ok) hangarCache = await hg.json();
+  } catch { return; }
   renderLogbook();
   renderDashboard();
   renderHangar();
@@ -1150,16 +1156,19 @@ function hangarGroups() {
   }
   const cur = currentAircraft();
   if (cur && !groups.has(cur)) groups.set(cur, []);  // in the sim now, not flown yet
+  for (const a of hangarCache) if (!groups.has(a.aircraft)) groups.set(a.aircraft, []);
   const curReg = normReg(lastSnapshot?.telemetry?.registration);
   return [...groups].map(([key, flights]) => {
-    // The registrations flown, newest first; the one in the sim now comes first.
-    const regs = [...new Set([...(key === cur && curReg ? [curReg] : []), ...flights.map((f) => normReg(f.registration)).filter(Boolean)])];
-    return { key, info: acInfo(key), stats: acStats(flights), flights, regs };
+    const own = hangarCache.filter((a) => a.aircraft === key);
+    // The registrations flown, newest first, then those added; the one in the sim now comes first.
+    const regs = [...new Set([...(key === cur && curReg ? [curReg] : []), ...flights.map((f) => normReg(f.registration)),
+      ...own.map((a) => a.registration)].filter(Boolean))];
+    return { key, info: acInfo(key), stats: acStats(flights), flights, regs, own };
   });
 }
 
 function qualityBar(q, total) {
-  if (!total) return `<div class="ac-quality empty"><i></i></div>`;
+  if (!total) return `<div class="ac-quality"></div>`;
   return `<div class="ac-quality" title="${RATINGS.map(([k, label]) => `${label} ${q[k]}`).join(" · ")}">${
     RATINGS.filter(([k]) => q[k]).map(([k]) => `<i class="${k}" style="flex:${q[k]}"></i>`).join("")}</div>`;
 }
@@ -1174,7 +1183,7 @@ function renderHangar() {
   if (sel) { renderAircraft(sel); return; }
 
   const total = groups.reduce((a, g) => a + g.stats.hours, 0);
-  $("hg-kicker").textContent = `${groups.length} aircraft · ${total.toFixed(1)} hours`;
+  $("hg-kicker").textContent = `${Math.max(groups.length, hangarCache.length)} aircraft · ${total.toFixed(1)} hours`;
   document.querySelectorAll("#hg-sort button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.sort === hangarSort)));
   const by = {
     hours: (a, b) => b.stats.hours - a.stats.hours,
@@ -1183,13 +1192,14 @@ function renderHangar() {
   }[hangarSort];
   groups.sort((a, b) => (b.key === hangarCur) - (a.key === hangarCur) || by(a, b));
   $("hg-grid").classList.toggle("solo", groups.length === 1);  // one aircraft gets the whole page
-  $("hg-grid").innerHTML = groups.length ? groups.map(({ key, info, stats, regs }) => {
+  $("hg-grid").innerHTML = groups.length ? groups.map(({ key, info, stats, regs, own }) => {
+    const name = own.length === 1 ? own[0].name : own.length > 1 ? `${own.length} aircraft` : "";
     const now = key && key === hangarCur;
     const last = stats.last;
     return `<div class="ac-card${now ? " now" : ""}" role="button" tabindex="0" data-ac="${esc(key)}" aria-label="${esc(info.name)}">
       ${photoBox(regs[0], info.kind, "cover")}
       <div class="ac-body"><div class="ac-top"><span class="ac-icon">${acIcon(info.kind)}</span>
-        <div class="ac-id">${info.code || regs[0] ? `<span class="ac-code">${esc([info.code, regs[0]].filter(Boolean).join(" · "))}</span>` : ""}<span class="ac-kind">${esc(AC_KIND[info.kind] || "Aircraft")}</span></div>
+        <div class="ac-id">${info.code || regs[0] ? `<span class="ac-code">${esc([info.code, regs[0]].filter(Boolean).join(" · "))}</span>` : ""}<span class="ac-kind">${esc([AC_KIND[info.kind] || "Aircraft", name].filter(Boolean).join(" · "))}</span></div>
         ${now ? `<span class="rating live">In the sim</span>` : ""}</div>
       <h3 class="ac-name">${esc(info.name)}</h3>
       <dl class="ac-stats">
@@ -1203,11 +1213,11 @@ function renderHangar() {
         <span>${esc(stats.sims.join(" · "))}</span></div></div>
     </div>`;
   }).join("") : `<div class="panel-card hg-empty"><h2>Your hangar is empty</h2>
-      <p class="muted">Every aircraft you fly shows up here with its hours, flights and landings, as soon as FSTrack logs a flight in it.</p></div>`;
+      <p class="muted">Every aircraft you fly shows up here with its hours, flights and landings, as soon as FSTrack logs a flight in it. You can also add your aircraft yourself.</p></div>`;
   fillPhotos($("hg-grid"));
 }
 
-function renderAircraft({ key, info, stats, flights, regs }) {
+function renderAircraft({ key, info, stats, flights, regs, own }) {
   const done = flights.filter((f) => f.status !== "active");
   // Hours by month, the last 6
   const now = new Date();
@@ -1230,9 +1240,10 @@ function renderAircraft({ key, info, stats, flights, regs }) {
   const now_ = key && key === hangarCur;
   const recent = flights.slice(0, 10);
   const curReg = now_ ? normReg(lastSnapshot?.telemetry?.registration) : "";
-  const tails = regs.map((r) => {
+  // Each aircraft of this type; flights logged without a registration are one of them.
+  const tails = [...regs, ...(own.some((a) => !a.registration) ? [""] : [])].map((r) => {
     const fl = done.filter((f) => normReg(f.registration) === r);
-    return { reg: r, n: fl.length, h: fl.reduce((a, f) => a + blockSecs(f), 0) / 3600,
+    return { reg: r, entry: own.find((a) => a.registration === r), n: fl.length, h: fl.reduce((a, f) => a + blockSecs(f), 0) / 3600,
       last: flights.find((f) => normReg(f.registration) === r) };
   });
 
@@ -1247,7 +1258,8 @@ function renderAircraft({ key, info, stats, flights, regs }) {
           <span class="ph-sub">${stats.first ? `First flown ${shortDate(flightStart(stats.first))} · last flown ${shortDate(flightStart(stats.last))}` : "Not flown yet"}${now_ ? ` · <span class="accent-text">in the sim now</span>` : ""}</span>
         </div>
       </div>
-      ${flights.length ? `<button class="btn lg" id="hg-logbook" type="button">Show in logbook</button>` : ""}
+      <div class="row wrap">${own.length ? `<button class="btn lg" id="hg-edit" type="button">${own.length > 1 ? "Change type" : "Edit"}</button>` : ""}
+        ${flights.length ? `<button class="btn lg" id="hg-logbook" type="button">Show in logbook</button>` : ""}</div>
     </header>
     ${regs.length ? photoBox(regs[0], info.kind, "hero") : ""}
 
@@ -1289,11 +1301,13 @@ function renderAircraft({ key, info, stats, flights, regs }) {
     </div>
 
     ${tails.length ? `<section class="panel-card">
-      <div class="pc-head"><h2>Registrations</h2><span class="muted small">From the liveries you've flown</span></div>
+      <div class="pc-head"><h2>Your aircraft</h2><button class="linkbtn" id="hg-add-tail" type="button">Add another</button></div>
       <div class="tails">${tails.map((x) => `<div class="tail">
         ${photoBox(x.reg, info.kind, "thumb")}
-        <div class="tail-text"><b class="mono">${esc(x.reg)}</b>${x.reg === curReg ? ` <span class="rating live">In the sim</span>` : ""}
+        <div class="tail-text"><b class="${x.reg ? "mono" : ""}">${esc(x.reg || "No registration")}</b>${x.entry?.name ? `<span>${esc(x.entry.name)}</span>` : ""}${x.reg === curReg ? ` <span class="rating live">In the sim</span>` : ""}
           <span class="muted small">${x.n} flight${x.n === 1 ? "" : "s"} · ${x.h.toFixed(1)} h${x.last ? ` · last ${shortDate(flightStart(x.last))}` : ""}</span></div>
+        ${x.entry ? `<div class="tail-acts"><button class="linkbtn" type="button" data-edit="${esc(x.reg)}" aria-label="Edit ${esc(x.reg || "the one with no registration")}">Edit</button>
+          ${x.entry.flights ? "" : `<button class="linkbtn" type="button" data-remove="${esc(x.reg)}" aria-label="Remove ${esc(x.reg || "the one with no registration")}">Remove</button>`}</div>` : ""}
       </div>`).join("")}</div>
     </section>` : ""}
 
@@ -1309,11 +1323,86 @@ function renderAircraft({ key, info, stats, flights, regs }) {
   const toLogbook = () => { lb.ac = key; lb.q = ""; lb.sim = ""; lb.days = 0; lb.page = 0; $("lb-q").value = ""; setView("logbook"); };
   if ($("hg-logbook")) $("hg-logbook").onclick = toLogbook;
   if ($("hg-all")) $("hg-all").onclick = toLogbook;
+  if ($("hg-edit")) $("hg-edit").onclick = () => editAircraft(own.length > 1 ? { aircraft: key, all: own.length } : own[0]);
+  if ($("hg-add-tail")) $("hg-add-tail").onclick = () => editAircraft(null, key);
+  $("hangar-detail").querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => editAircraft(own.find((a) => a.registration === b.dataset.edit))));
+  $("hangar-detail").querySelectorAll("[data-remove]").forEach((b) => (b.onclick = () => removeAircraft(own.find((a) => a.registration === b.dataset.remove))));
   $("hg-flights")?.addEventListener("click", (e) => {
     const tr = e.target.closest("tr[data-id]");
     if (tr) showFlight(+tr.dataset.id);
   });
 }
+
+// Adding an aircraft (a null; type fills in its type), changing one, or the type of all of one type ({ aircraft, all: how many }).
+let acEditing = null;
+const acTitle = (a) => [acInfo(a.aircraft).code || a.aircraft || "Unknown aircraft", a.registration].filter(Boolean).join(" · ");
+// "Boeing 737-800" typed out is the type B738.
+const typeCode = (s) => {
+  const q = s.trim().toLowerCase();
+  return Object.keys(AC_TYPES).find((k) => k.toLowerCase() === q || AC_TYPES[k][0].toLowerCase() === q) || s.trim();
+};
+function editAircraft(a, type = "") {
+  acEditing = a;
+  if (!$("aircraft-types").children.length) $("aircraft-types").innerHTML = Object.entries(AC_TYPES).map(([k, [n]]) => `<option value="${k}">${esc(n)}</option>`).join("");
+  const all = a?.all;
+  $("aircraft-title").textContent = all ? "Change type" : a ? "Edit aircraft" : "Add aircraft";
+  $("aircraft-text").textContent = all ? `Changes all ${all} of your ${acInfo(a.aircraft).name} aircraft, and the flights logged in them. Their registrations stay the same.`
+    : a?.flights ? `${fmtInt(a.flights)} flight${a.flights === 1 ? "" : "s"} in your logbook will change too.` : "";
+  $("aircraft-text").classList.toggle("hidden", !$("aircraft-text").textContent);
+  $("aircraft-type").value = a ? a.aircraft : type;
+  $("aircraft-reg").value = a?.registration || "";
+  $("aircraft-name").value = a?.name || "";
+  for (const id of ["aircraft-reg-row", "aircraft-name-row"]) $(id).classList.toggle("hidden", !!all);
+  $("aircraft-remember").checked = true;
+  $("aircraft-remember-row").classList.toggle("hidden", !(a && a.aircraft && (all || a.flights)));
+  $("aircraft-remember-text").textContent = a ? `Log later flights this way too, when the sim calls the aircraft ${acTitle(a)}` : "";
+  $("aircraft-ok").textContent = a ? "Save" : "Add";
+  $("aircraft-error").classList.add("hidden");
+  showTypeName();
+  $("aircraft-modal").classList.remove("hidden");
+  $("aircraft-type").focus();
+}
+function showTypeName() {
+  const code = typeCode($("aircraft-type").value), known = AC_TYPES[code];
+  $("aircraft-type-name").textContent = known ? `${code} · ${known[0]}` : "The ICAO code (B738, A20N, C172) if you know it.";
+}
+$("aircraft-type").addEventListener("input", showTypeName);
+const closeAircraft = () => $("aircraft-modal").classList.add("hidden");
+$("aircraft-cancel").addEventListener("click", closeAircraft);
+$("aircraft-modal").addEventListener("keydown", (e) => { if (e.key === "Escape") closeAircraft(); });
+$("aircraft-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const a = acEditing, to = { aircraft: typeCode($("aircraft-type").value) };
+  if (!a?.all) Object.assign(to, { registration: $("aircraft-reg").value, name: $("aircraft-name").value });
+  const from = a && { aircraft: a.aircraft, ...(a.all ? {} : { registration: a.registration }) };
+  const send = (merge) => fetch("api/hangar", { method: a ? "PUT" : "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(a ? { from, to, remember: $("aircraft-remember").checked, merge } : to) }).catch(() => null);
+  $("aircraft-ok").disabled = true;
+  let r = await send(false), d = r ? await r.json().catch(() => ({})) : {};
+  $("aircraft-ok").disabled = false;
+  if (a && r?.status === 409) {
+    if (!await askConfirm(`${d.detail} Put them together as one aircraft? Their flights can't be told apart again afterwards.`, "Put together")) return;
+    r = await send(true);
+    d = r ? await r.json().catch(() => ({})) : {};
+  }
+  if (!r?.ok) {
+    $("aircraft-error").textContent = d.detail || "Couldn't save the aircraft";
+    $("aircraft-error").classList.remove("hidden");
+    return;
+  }
+  closeAircraft();
+  showToast(a ? "Aircraft saved" : `${acTitle(d)} added to your hangar`);
+  if (hangarSel != null || !a) hangarSel = d.aircraft;
+  loadLogbook();
+});
+async function removeAircraft(a) {
+  if (!a || !await askConfirm(`Remove ${acTitle(a)} from your hangar?`, "Remove")) return;
+  const r = await fetch(`api/hangar?${new URLSearchParams({ aircraft: a.aircraft, registration: a.registration })}`, { method: "DELETE" }).catch(() => null);
+  if (!r?.ok) { showToast((await r?.json().catch(() => null))?.detail || "Couldn't remove the aircraft"); return; }
+  showToast("Aircraft removed");
+  loadLogbook();
+}
+$("hg-add").addEventListener("click", () => editAircraft(null));
 
 function openAircraftCard(e) {
   if (e.target.closest("a")) return;  // the photo credit opens Planespotters
@@ -1836,14 +1925,22 @@ const freqKind = (type, name = "") => {
 const siRank = (t) => freqKind(t);
 const siFreq = (f) => { const n = parseFloat(f); return Number.isFinite(n) ? n.toFixed(3) : String(f || ""); };
 
+// Everything on the ATC page and the map; elsewhere only whether it's running, for the ATC tab.
 async function pollSI() {
-  if (STANDALONE || document.hidden || (view !== "live" && view !== "map")) return;
+  if (STANDALONE || document.hidden) return;
+  const full = view === "atc" || view === "map", was = !!si?.running;
   try {
-    const r = await fetch("api/sayintentions");
+    const r = await fetch(`api/sayintentions${full ? "" : "?brief=1"}`);
     if (!r.ok) return;
-    si = await r.json();
+    const d = await r.json();
+    si = full ? d : d.running ? { ...si, ...d } : null;
   } catch { return; }
   renderSI();
+  $("atc-tab").classList.toggle("hidden", !si?.running);
+  if (view === "atc" && !si?.running) {  // closed while its page was open
+    setView("live");
+    if (was) showToast("SayIntentions isn't running any more");
+  }
 }
 setInterval(pollSI, 5000);
 
@@ -1853,8 +1950,8 @@ function siHere() {
 
 function renderSI() {
   const on = !!si?.running, fl = si?.flight || {};
-  $("si-section").classList.toggle("hidden", !on);
   const here = siHere();
+  $("si-sub").textContent = [fl.callsign, here.length ? `${here[0].callsign || here[0].type} ${siFreq(here[0].freq)}` : ""].filter(Boolean).join(" · ");
   $("si-chip").classList.toggle("hidden", !(on && here.length));
   if (here.length) $("si-chip").innerHTML = `<span>${esc(here[0].callsign || here[0].type)}</span><b>${esc(siFreq(here[0].freq))}</b>`;
   renderSIMap(on ? si : null);
@@ -1973,12 +2070,39 @@ $("lb-import-file").addEventListener("change", async () => {
   $("import-cols").textContent = d.new ? `Read from the columns: ${Object.entries(d.columns).filter(([k]) => IMPORT_COLS[k])
     .map(([k, c]) => `${IMPORT_COLS[k]} ← ${c}`).join(" · ")}` : "";
   $("import-ok").classList.toggle("hidden", !d.new);
+  await renderImportAircraft(d.new ? d.aircraft || [] : []);
   $("import-modal").classList.remove("hidden");
+});
+// One choice for each aircraft the file names: one in the hangar, or what it was detected as.
+let importAircraft = [];
+async function renderImportAircraft(found) {
+  // Exports often name the type in full: "Boeing 737-800" is a B738, like the ones the sims report.
+  importAircraft = found.map((a) => ({ ...a, auto: { ...a.auto, aircraft: typeCode(a.auto.aircraft) } }));
+  try { const r = await fetch("api/hangar"); if (r.ok) hangarCache = await r.json(); } catch { /* the last one known */ }
+  const mine = hangarCache.filter((a) => a.aircraft);
+  const label = (a) => [acInfo(a.aircraft).code || a.aircraft || "unknown aircraft", a.registration, a.name].filter(Boolean).join(" · ");
+  const options = mine.map((a, i) => `<option value="${i}">${esc(label(a))}</option>`).join("");
+  const select = (attrs, first) => `<select ${attrs}>${first}${options ? `<optgroup label="Your hangar">${options}</optgroup>` : ""}</select>`;
+  $("import-ac-rows").innerHTML = (found.length > 1 ? `<div class="iac"><span><b>All flights</b></span>${
+    select('id="import-ac-all" aria-label="Aircraft for all flights"', `<option value="" hidden>Different aircraft</option><option value="auto" selected>Auto-detect each one</option>`)}</div>` : "")
+    + importAircraft.map((a) => `<div class="iac"><span>${esc([a.aircraft, a.registration].filter(Boolean).join(" · ") || "No aircraft in the file")}
+      <span class="muted">${fmtInt(a.flights)} flight${a.flights === 1 ? "" : "s"}</span></span>${
+      select(`class="import-ac-pick" aria-label="Aircraft for ${esc([a.aircraft, a.registration].filter(Boolean).join(" ") || "flights without one")}"`,
+        `<option value="auto">Auto-detect: ${esc(label(a.auto))}</option>`)}</div>`).join("");
+  importAircraft.picks = mine;
+  $("import-aircraft").classList.toggle("hidden", !found.length);
+}
+$("import-ac-rows").addEventListener("change", (e) => {
+  const picks = [...document.querySelectorAll(".import-ac-pick")], all = $("import-ac-all");
+  if (e.target === all) picks.forEach((s) => (s.value = all.value));
+  else if (all) all.value = picks.every((s) => s.value === picks[0].value) ? picks[0].value : "";
 });
 $("import-cancel").addEventListener("click", () => $("import-modal").classList.add("hidden"));
 $("import-ok").addEventListener("click", async () => {
   $("import-ok").disabled = true;
-  const r = await fetch("api/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(importFile) })
+  const aircraft = [...document.querySelectorAll(".import-ac-pick")].map((s, i) => ({ aircraft: importAircraft[i].aircraft,
+    registration: importAircraft[i].registration, ...(s.value === "auto" ? { to: importAircraft[i].auto, auto: true } : { to: importAircraft.picks[+s.value] }) }));
+  const r = await fetch("api/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...importFile, aircraft }) })
     .catch(() => null);
   $("import-ok").disabled = false;
   const d = r ? await r.json().catch(() => ({})) : {};
@@ -4064,6 +4188,7 @@ markAccent();
   setView(allowed.includes(saved) ? saved : STANDALONE || IN_APP ? "map" : "dashboard");
 }
 
+pollSI();  // the ATC tab, if it's running
 loadSettings();
 if (STANDALONE) {
   // No live feed: ask the phone now and then (it reports no sim, plus any SimBrief plan).

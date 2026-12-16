@@ -16,6 +16,7 @@ import logging
 from collections import deque
 
 from .airports import AirportDB
+from .hangar import Hangar
 from .logbook import Logbook
 from .models import Telemetry, haversine_nm
 from .plan import PlanManager
@@ -50,6 +51,7 @@ class FlightTracker:
         self.airports = airports
         self.plans = plans
         self.settings = getattr(plans, "settings", None)
+        self.hangar = Hangar(logbook)
         self._reset()
         # A flight left going when FSTrack last closed (an update, say): carried on if the aircraft
         # turns out to be where it was. Older ones are closed now.
@@ -371,10 +373,12 @@ class FlightTracker:
 
     def _start(self, t: Telemetry, block_off: float | None, takeoff: float | None) -> None:
         dep = self._airport(t.lat, t.lon) if t.on_ground else {"ident": None, "name": None}
+        # As corrected in the hangar, if it has been.
+        aircraft, registration = self.hangar.resolve(t.aircraft, t.registration)
         self.flight = {
             "sim": t.sim,
-            "aircraft": t.aircraft,
-            "registration": t.registration or None,
+            "aircraft": aircraft,
+            "registration": registration or None,
             "dep_ident": dep["ident"],
             "dep_name": dep["name"],
             "dep_lat": t.lat,

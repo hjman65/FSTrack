@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 LOCAL_URL = "http://localhost:43117/flightJSON"
 SAPI_URL = "https://apipri.sayintentions.ai/sapi/"
 FLIGHT_EVERY_S = 4.0  # the client updates the file every 3-30 s
+FILE_OLD_S = 180.0
 COMMS_EVERY_S = 8.0
 SQUAWK_EVERY_S = 15.0
 WX_EVERY_S = 120.0  # ATIS and airport frequencies
@@ -95,6 +96,8 @@ class SayIntentions:
     def _read_flight_file() -> dict | None:
         path = _flight_file()
         try:
+            if path and time.time() - path.stat().st_mtime > FILE_OLD_S:
+                return None  # left behind by a flight that's over
             return json.loads(path.read_text(encoding="utf-8")) if path else None
         except (OSError, ValueError):
             return None
@@ -313,13 +316,22 @@ class SayIntentions:
         return {"accepted": bool(d.get("accepted")), "station": d.get("station"), "frequency": d.get("frequency"),
                 "message": d.get("message") or d.get("error")}
 
+    def _refresh_flight(self, now: float) -> None:
+        if now - self._flight_at >= FLIGHT_EVERY_S:
+            self._flight_at = now
+            self._load_flight()
+
+    def running(self) -> dict:
+        """Only whether a SayIntentions flight is running: asks this PC, nothing online."""
+        with self._lock:
+            self._refresh_flight(self._clock())
+            return {"running": self._flight is not None}
+
     def status(self) -> dict:
         """What the page shows, refreshed when it's old (so nothing is fetched while no one looks)."""
         with self._lock:
             now = self._clock()
-            if now - self._flight_at >= FLIGHT_EVERY_S:
-                self._flight_at = now
-                self._load_flight()
+            self._refresh_flight(now)
             keyed = bool(self._dev_key()) and bool(self._api_key)
             if self._flight and keyed:
                 if now - self._comms_at >= COMMS_EVERY_S:

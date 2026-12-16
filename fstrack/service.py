@@ -49,13 +49,20 @@ class TrackerService:
             if self.tracker.suspended_at is not None:  # closing while waiting for the sim to come back
                 self._emit(self.tracker.shutdown(), None)
 
+    def _telemetry(self) -> dict | None:
+        """The latest telemetry, with the aircraft as it's in the hangar (see Hangar.resolve)."""
+        if self.latest is None:
+            return None
+        aircraft, registration = self.tracker.hangar.resolve(self.latest.aircraft, self.latest.registration)
+        return {**self.latest.to_dict(), "aircraft": aircraft, "registration": registration}
+
     def snapshot(self) -> dict:
         with self.lock:
             return {
                 "connected": self.source is not None,
                 "sim": self.source.label if self.source else None,
                 "searching": [s.label for s in self.sources],
-                "telemetry": self.latest.to_dict() if self.latest else None,
+                "telemetry": self._telemetry(),
                 "flight": self.tracker.status(),
                 "plan": self.plans.summary() if self.plans else None,
                 "progress": self.plans.last_progress if self.plans else None,

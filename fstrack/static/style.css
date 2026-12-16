@@ -257,7 +257,8 @@ body:not(.mapview) .mapui-only { display: none !important; }
 .phases li.now > small { color: var(--accent); }
 
 /* SayIntentions.AI */
-.si-comms { display: flex; flex-direction: column; gap: 14px; max-height: 420px; overflow-y: auto; padding-right: 6px; }
+.si-radio { display: flex; flex-direction: column; min-height: 320px; }
+.si-comms { display: flex; flex-direction: column; gap: 14px; flex: 1 1 0; min-height: 0; overflow-y: auto; padding-right: 6px; }
 .si-msg { display: flex; flex-direction: column; gap: 4px; }
 .si-meta { font-size: 12px; color: var(--muted); }
 .si-meta .mono { color: var(--faint); margin-right: 6px; }
@@ -430,7 +431,7 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 .ac-photo.detail-photo { margin: 12px 0 4px; border-radius: 10px; aspect-ratio: 16 / 9; }
 .tails { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .tail { display: flex; gap: 12px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 10px; }
-.tail-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tail-text { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
 .tail-text b { font-size: 15px; }
 .ftable td.actd small { display: block; font: 12px var(--mono); color: var(--muted); margin-top: 2px; }
 .table-head h2 { font-size: 18px; }
@@ -687,6 +688,19 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .import-box .ftable { min-width: 560px; font-size: 13px; }
 .import-box .ftable th, .import-box .ftable td { padding: 9px 12px 9px 0; }
 .import-box .ftable tbody tr { cursor: default; }
+.import-box > * { flex: none; }
+.import-ac { display: flex; flex-direction: column; gap: 10px; }
+.import-ac h3 { font-size: 15px; margin: 0 0 4px; }
+.iac { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+.iac > span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.iac select { flex: 1 1 280px; min-width: 0; max-width: 100%; }
+.aircraft-box { width: min(460px, calc(100% - 32px)); }
+.aircraft-box label { display: grid; gap: 6px; font-size: 13.5px; }
+.aircraft-box label small { font-size: 12.5px; line-height: 1.45; }
+.aircraft-box label small:empty { display: none; }
+.aircraft-box label.toggle { display: flex; align-items: flex-start; gap: 10px; line-height: 1.45; cursor: pointer; }
+.aircraft-box label.toggle input { flex: none; }
+.tail-acts { margin-left: auto; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
 
 /* Your aircraft: a glow in the accent colour (turned frame by frame, the short way round) */
 .plane { filter: drop-shadow(0 0 2px var(--accent)) drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 80%, transparent)); }
@@ -916,6 +930,7 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
   main { inset: 52px 0 62px 0; }
   .page { inset: 0; padding: 20px 16px 32px; }
   .page-head h1 { font-size: 26px; }
+  .si-radio { height: 62vh; box-sizing: border-box; }
   .page-head .btn.lg { min-height: 40px; }
   .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 0; }
   .tile { padding: 0 0 0 16px; }

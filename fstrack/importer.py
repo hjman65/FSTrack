@@ -16,6 +16,7 @@ import json
 import re
 from datetime import datetime, timezone
 
+from .hangar import clean_reg, clean_type
 from .models import haversine_nm
 
 MAX_ROWS = 20000
@@ -220,6 +221,44 @@ def parse(text: str, airports=None, source: str = "") -> dict:
             f["distance_nm"] = round(haversine_nm(f["dep_lat"], f["dep_lon"], f["arr_lat"], f["arr_lon"]), 1)
         flights.append(f)
     return {"flights": flights, "columns": cols, "skipped": skipped}
+
+
+def aircraft_in(flights: list[dict], hangar) -> list[dict]:
+    """The different aircraft in a file as it names them, most flights first, each with the one in the
+    hangar it looks like (auto)."""
+    known, count = hangar.list(), {}
+    for f in flights:
+        key = (f["aircraft"] or "", f["registration"] or "")
+        count[key] = count.get(key, 0) + 1
+    out = []
+    for (a, r), n in sorted(count.items(), key=lambda x: -x[1]):
+        to = hangar.detect(a, r, known)
+        out.append({"aircraft": a, "registration": r, "flights": n, "auto": {"aircraft": to[0], "registration": to[1]}})
+    return out
+
+
+def assign_aircraft(flights: list[dict], choices, hangar) -> None:
+    """Put each flight in the aircraft picked for the one its file names, or the detected one.
+    choices: [{"aircraft", "registration", "to": {"aircraft", "registration"} or None (detect), "auto":
+    True when "to" is what the page detected, which needn't be in the hangar yet}]."""
+    known = hangar.list()
+    keys = {(x["aircraft"], x["registration"]) for x in known}
+    picked = {}
+    for c in choices if isinstance(choices, list) else []:
+        to = c.get("to") if isinstance(c, dict) else None
+        if not isinstance(to, dict):
+            continue
+        key = (str(to.get("aircraft") or ""), str(to.get("registration") or ""))
+        if c.get("auto"):
+            key = (clean_type(key[0]), clean_reg(key[1]))
+        elif key not in keys:
+            raise ImportFileError("An aircraft you picked isn't in your hangar any more. Pick again.")
+        picked[str(c.get("aircraft") or ""), str(c.get("registration") or "")] = key
+    for f in flights:
+        src = (f["aircraft"] or "", f["registration"] or "")
+        if src not in picked:
+            picked[src] = hangar.detect(*src, known)
+        f["aircraft"], f["registration"] = (v or None for v in picked[src])
 
 
 def already_logged(flight: dict, existing: list[dict]) -> bool:
