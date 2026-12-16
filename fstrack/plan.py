@@ -79,7 +79,7 @@ class PlanManager:
         self.lock = threading.Lock()
         self.plan: dict | None = None
         self.html: str | None = None
-        self.leg = 0
+        self.leg: int | None = None  # the leg being flown, once known
         self.last_progress: dict | None = None
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
@@ -93,7 +93,7 @@ class PlanManager:
         plan = simbrief.parse_ofp(raw)
         with self.lock:
             self.plan, self.html = plan, simbrief.ofp_html(raw)
-            self.leg, self.last_progress = 0, None
+            self.leg, self.last_progress = None, None
         return plan
 
     def import_latest(self) -> dict:
@@ -109,8 +109,7 @@ class PlanManager:
 
     def clear(self) -> None:
         with self.lock:
-            self.plan = self.html = self.last_progress = None
-            self.leg = 0
+            self.plan = self.html = self.last_progress = self.leg = None
         self.path.unlink(missing_ok=True)
 
     def get(self) -> tuple[dict | None, str | None]:
@@ -128,7 +127,7 @@ class PlanManager:
                     # For the departure and arrival times on the Live card.
                     "sched_out": p.get("sched_out"), "sched_in": p.get("sched_in"),
                     "est_block_s": p.get("est_block_s"), "est_air_s": p.get("est_air_s"),
-                    "taxi_in_s": p.get("taxi_in_s")}
+                    "taxi_in_s": p.get("taxi_in_s"), "dest_utc_offset_h": p.get("dest_utc_offset_h")}
 
     def match_origin(self, lat: float, lon: float) -> dict | None:
         """The plan, if a flight starting here is departing from its origin."""

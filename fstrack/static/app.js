@@ -432,13 +432,16 @@ function render(s) {
   $("callsign").textContent = planned && p.callsign ? p.callsign : "";
   $("aircraft").textContent = (planned && p.aircraft_icao) || t?.aircraft || "";
   renderProgress(planned ? s.progress : null);
-  renderSched(planned ? p : null, f, s.progress);
+  const arrives = renderSched(planned ? p : null, f, s.progress);
   renderTrackBar(f, planned ? s.progress : null, planned);
   if ((p?.ofp_id || null) !== loadedPlanId) loadPlan(p?.ofp_id || null);
   const start = f.block_off || f.takeoff;
   $("f-elapsed").textContent = start && t ? fmtDur(t.timestamp - start) : "—";
   $("f-dist").textContent = f.flight_id ? `${f.distance_nm} nm` : "—";
-  $("f-land").innerHTML = f.landing_vs_fpm != null
+  // In the air: how long is left. Otherwise the landing.
+  const left = f.phase === "airborne" ? arrives ?? (planned ? s.progress?.dest_eta : null) : null;
+  $("f-land-label").textContent = left ? "Time left" : "Landing";
+  $("f-land").innerHTML = left ? esc(fmtMins(Math.max(0, left - Date.now() / 1000) / 60)) : f.landing_vs_fpm != null
     ? `<span class="${lrClass(f.landing_vs_fpm)}">${lrText(f.landing_vs_fpm)}</span>${f.landing_g != null
       ? `<small class="${gClass(f.landing_g)}">${gText(f.landing_g)}</small>` : ""}` : "—";
 
@@ -1597,7 +1600,7 @@ function renderDashboard() {
     $("da-eta").textContent = L_.eta ? zulu(L_.eta) : "—";
     $("da-bar").style.width = `${((L_.frac ?? 0) * 100).toFixed(1)}%`;
     $("da-left").textContent = L_.start ? `${f.block_off ? "Off block" : "Departed"} ${zulu(L_.start)}${L_.elapsed != null ? ` · ${fmtMins(L_.elapsed / 60)} elapsed` : ""}` : "Not departed yet";
-    $("da-right").textContent = L_.frac != null ? `${Math.round(L_.frac * 100)}% complete` : `${fmtInt(f.distance_nm)} nm flown`;
+    $("da-right").textContent = L_.frac != null ? `${Math.round(L_.frac * 100)}% complete${untilText(L_.eta) ? ` · lands ${untilText(L_.eta)}` : ""}` : `${fmtInt(f.distance_nm)} nm flown`;
     $("da-map").classList.toggle("world", !(currentPlan?.fixes?.length > 1));
     drawRouteMap($("da-map"));
   }
@@ -1654,7 +1657,7 @@ function renderLive() {
   if (f?.flight_id) rows.push(["Flown", `${fmtInt(f.distance_nm)} nm`]);
   if (t?.fuel_kg != null) rows.push(["Fuel on board", fmtWeight(t.fuel_kg)]);
   if (f?.landing_vs_fpm != null) rows.push(["Landing", landingHtml(f.landing_vs_fpm, f.landing_g)]);
-  if (L_?.eta) rows.push(["Estimated arrival", zulu(L_.eta), "accent"]);
+  if (L_?.eta) rows.push(["Estimated arrival", `${zulu(L_.eta)}${untilText(L_.eta) ? ` · ${untilText(L_.eta)}` : ""}`, "accent"]);
   if (!rows.length) rows.push(["Max altitude", f?.max_alt_ft ? `${fmtInt(f.max_alt_ft)} ft` : "—"]);
   $("lf-kv").innerHTML = rows.map(([k, v, c]) => `<div><span>${k}</span><span class="${c || ""}">${v}</span></div>`).join("");
   $("lf-next").textContent = pr ? `Next ${pr.next.ident} · ${fmtInt(pr.next.dist_nm)} nm` : "";
@@ -1668,7 +1671,7 @@ function renderLive() {
     for (const p of trailPts) if (p[4] >= (f.takeoff || 0) && p[2] >= max - 1000) { cruiseAt ??= p[4]; if (stage >= 5) descentAt = p[4]; }
   }
   const todEta = pr?.tod_nm != null && t?.ground_speed_kt > 50 ? t.timestamp + (pr.tod_nm / t.ground_speed_kt) * 3600 : null;
-  const times = [null, f?.block_off, f?.takeoff, f?.takeoff, cruiseAt, descentAt, f?.landing];
+  const times = [null, f?.block_off, f?.takeoff, f?.takeoff, cruiseAt, descentAt, f?.phase === "airborne" ? null : f?.landing];
   const expected = [null, null, null, null, null, todEta, L_?.eta];
   // One bar, filled to where the flight is: through the stages, and partway through the one it's
   // in by time when the next one's start is known (cruise until the expected top of descent, say).
@@ -1992,6 +1995,8 @@ function fmtWeight(kg) {
   if (kg == null) return "—";
   return weightUnit() === "lb" ? `${fmtInt(kg * 2.20462)} lb` : `${fmtInt(kg)} kg`;
 }
+// The time of day where clocks are `h` hours from UTC, written as fmtTime writes this device's own.
+const fmtTimeAt = (ts, h) => new Date((ts + h * 3600) * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
 const fmtTime = (ts) => (ts ? new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : "—");
 
 async function loadSettings() {
@@ -2359,12 +2364,12 @@ const untilText = (ts) => (ts && ts - Date.now() / 1000 >= 30 ? `in ${fmtMins((t
 // Scheduled vs expected times for a SimBrief plan. Departure is off-block (out): the expected time
 // is the scheduled one until it passes without the aircraft moving, then it slips with the clock;
 // once off block it's the actual time. Arrival is on-block (in), worked out from how far the flight
-// has got, at the plan's pace for the rest of it, plus the planned taxi in.
+// has got, at the plan's pace for the rest of it, plus the planned taxi in. Returns the arrival.
 function renderSched(p, f, pr) {
   const show = !!(p && (p.sched_out || p.sched_in));
   $("sched-dep").classList.toggle("hidden", !show);
   $("sched-arr").classList.toggle("hidden", !show);
-  if (!show) return;
+  if (!show) return null;
   const now = Date.now() / 1000;
   const air = p.est_air_s, block = p.est_block_s;
   const taxiIn = p.taxi_in_s ?? (block != null && air != null ? Math.max(0, block - air) / 2 : 0);
@@ -2374,7 +2379,8 @@ function renderSched(p, f, pr) {
   else if (!f.takeoff && p.sched_out) out = Math.max(p.sched_out, now);
 
   let inn = null;
-  if (f.landing) inn = f.landing + taxiIn;
+  // In the air again after touching the runway (a touch-and-go, a skip on takeoff): not there yet.
+  if (f.landing && f.phase !== "airborne") inn = f.landing + taxiIn;
   else if (f.takeoff && air != null) {
     const frac = pr?.total_nm > 0 ? pr.to_go_nm / pr.total_nm : null;
     inn = frac != null ? now + air * frac + taxiIn : f.takeoff + air + taxiIn;
@@ -2382,12 +2388,12 @@ function renderSched(p, f, pr) {
 
   // The expected (or actual) time, big, coloured by how early or late; the scheduled one struck
   // through beside it when they differ; and a line saying how long until, and by how much.
-  const fill = (timeId, schedId, noteId, sched, exp, verb, done) => {
+  const fill = (timeId, schedId, noteId, sched, exp, verb, done, clock = fmtTime) => {
     const min = sched && exp != null ? Math.round((exp - sched) / 60) : null;
     const cls = !min ? "ontime" : min < 0 ? "early" : min >= 15 ? "late very" : "late";
-    $(timeId).textContent = exp != null ? fmtTime(exp) : "—";
+    $(timeId).textContent = exp != null ? clock(exp) : "—";
     $(timeId).className = `fc-time ${exp != null ? cls : ""}`;
-    $(schedId).textContent = min ? fmtTime(sched) : "";
+    $(schedId).textContent = min ? clock(sched) : "";
     const by = min == null ? "" : min === 0 ? "on time" : `${fmtMins(Math.abs(min))} ${min < 0 ? "early" : "late"}`;
     let lead;
     if (done) lead = verb.done;
@@ -2396,7 +2402,12 @@ function renderSched(p, f, pr) {
     $(noteId).innerHTML = (lead ? `<div>${esc(lead)}</div>` : "") + (by ? `<div class="${cls}">${esc(by)}</div>` : "");
   };
   fill("s-etd", "s-std", "s-dep-d", p.sched_out, out, { soon: "Departs", now: "Departing", done: "Departed" }, outActual);
-  fill("s-eta", "s-sta", "s-arr-d", p.sched_in, inn, { soon: "Arrives", now: "Arriving" }, false);
+  // Arrival is in the destination's time, when the plan has its time zone, with your own under it.
+  const tz = p.dest_utc_offset_h, there = tz == null ? fmtTime : (ts) => fmtTimeAt(ts, tz);
+  fill("s-eta", "s-sta", "s-arr-d", p.sched_in, inn, { soon: "Arrives", now: "Arriving" }, false, there);
+  const mine = inn != null ? fmtTime(inn) : "";
+  $("s-eta-local").textContent = mine && mine !== there(inn) ? `Local time: ${mine}` : "";
+  return inn;
 }
 
 function renderProgress(pr) {
@@ -2404,7 +2415,7 @@ function renderProgress(pr) {
   if (!pr) return;
   const when = (ts) => (ts ? ` · ${fmtTime(ts)}${untilText(ts) ? ` (${untilText(ts)})` : ""}` : "");
   $("p-next").textContent = `${pr.next.ident} · ${pr.next.dist_nm} nm${when(pr.next.eta)}`;
-  $("p-dest").textContent = `${fmtInt(pr.to_go_nm)} nm${when(pr.dest_eta)}`;
+  $("p-dest").textContent = `${fmtInt(pr.to_go_nm)} nm${untilText(pr.dest_eta) ? ` · ${untilText(pr.dest_eta)}` : ""}`;
   $("p-tod-row").classList.toggle("hidden", pr.tod_nm == null);
   $("p-tod").textContent = pr.tod_nm != null ? `in ${fmtInt(pr.tod_nm)} nm` : "";
 }

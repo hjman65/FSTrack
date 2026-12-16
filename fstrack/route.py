@@ -4,49 +4,64 @@ from __future__ import annotations
 
 import math
 
-from .models import haversine_nm
+from .models import EARTH_RADIUS_NM, haversine_nm
 
 OFF_ROUTE_NM = 5.0  # cross-track distance that counts as off route
 TERMINAL_NM = 15.0  # near the airports radar vectors are normal, so don't flag them there
 MIN_GS_FOR_ETA = 50.0
 
 
-def _project(lat: float, lon: float, a: dict, b: dict) -> tuple[float, float]:
-    """Project the aircraft onto leg a->b on a local flat map (NM).
+def _vec(lat: float, lon: float) -> tuple[float, float, float]:
+    p, q = math.radians(lat), math.radians(lon)
+    return math.cos(p) * math.cos(q), math.cos(p) * math.sin(q), math.sin(p)
 
-    Returns (fraction along the leg clamped to 0..1, cross-track distance NM).
+
+def _dot(u: tuple, v: tuple) -> float:
+    return sum(x * y for x, y in zip(u, v))
+
+
+def _cross(u: tuple, v: tuple) -> tuple[float, float, float]:
+    return u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]
+
+
+def _project(lat: float, lon: float, a: dict, b: dict) -> tuple[float, float]:
+    """Project the aircraft onto the great circle leg a->b (also right over the date line, and on
+    ocean legs hundreds of miles long).
+
+    Returns (fraction along the leg clamped to 0..1, distance from the leg NM).
     """
-    k = math.cos(math.radians(lat))
-    ax, ay = (a["lon"] - lon) * 60 * k, (a["lat"] - lat) * 60
-    bx, by = (b["lon"] - lon) * 60 * k, (b["lat"] - lat) * 60
-    # Handle legs that cross the antimeridian.
-    if abs(bx - ax) > 180 * 60 * k:
-        bx += math.copysign(360 * 60 * k, ax - bx)
-    dx, dy = bx - ax, by - ay
-    seg2 = dx * dx + dy * dy
-    t = 0.0 if seg2 == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / seg2))
-    px, py = ax + t * dx, ay + t * dy
-    return t, math.hypot(px, py)
+    p, u, v = _vec(lat, lon), _vec(a["lat"], a["lon"]), _vec(b["lat"], b["lon"])
+    n = _cross(u, v)
+    size = math.sqrt(_dot(n, n))
+    if size < 1e-9:  # both ends in the same place
+        return 0.0, haversine_nm(lat, lon, a["lat"], a["lon"])
+    n = tuple(x / size for x in n)
+    t = math.atan2(_dot(p, _cross(n, u)), _dot(p, u)) / math.atan2(size, _dot(u, v))
+    if t <= 0 or t >= 1:  # beside neither: how far from the nearer end
+        da, db = (haversine_nm(lat, lon, e["lat"], e["lon"]) for e in (a, b))
+        return (0.0, da) if da < db else (1.0, db)
+    return t, abs(math.asin(max(-1.0, min(1.0, _dot(p, n))))) * EARTH_RADIUS_NM
 
 
 def progress(fixes: list[dict], lat: float, lon: float, gs_kt: float, now: float,
-             start_leg: int = 0, airborne: bool = True) -> dict | None:
+             start_leg: int | None = 0, airborne: bool = True) -> dict | None:
     """Progress along `fixes` (each with lat, lon, cum_nm).
 
     start_leg lets callers keep moving forward along the route, so a route that
-    doubles back on itself doesn't make the aircraft jump backwards.
+    doubles back on itself doesn't make the aircraft jump backwards. None: not known yet
+    (FSTrack was started, or the plan loaded, mid-flight), so any leg will do.
     """
     if len(fixes) < 2:
         return None
     best = None
-    for i in range(max(0, start_leg - 1), len(fixes) - 1):
+    for i in range(max(0, (start_leg or 0) - 1), len(fixes) - 1):
         t, xtk = _project(lat, lon, fixes[i], fixes[i + 1])
         if best is None or xtk < best[2] - 0.01:
             best = (i, t, xtk)
     # Well away from the route (vectors, a shortcut, a hold, flying your own way) the nearest leg
     # can be anywhere: stay on the current one rather than jumping ahead to it, so progress
     # carries on from where you left the route once you're back on it.
-    if best[0] > start_leg + 1 and best[2] > OFF_ROUTE_NM and start_leg < len(fixes) - 1:
+    if start_leg is not None and best[0] > start_leg + 1 and best[2] > OFF_ROUTE_NM and start_leg < len(fixes) - 1:
         t, xtk = _project(lat, lon, fixes[start_leg], fixes[start_leg + 1])
         best = (start_leg, t, xtk)
     leg, t, xtk = best

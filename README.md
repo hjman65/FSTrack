@@ -241,7 +241,8 @@ You then get:
 - **Departure and arrival times:** the scheduled off-block and on-block times from the plan next to
   the expected ones, and whether you're **early** or **delayed** and by how much. Until you push
   back, a missed departure time slips with the clock; the arrival follows from how far you've got,
-  at the plan's pace for the rest of the flight, plus the planned taxi in.
+  at the plan's pace for the rest of the flight, plus the planned taxi in. The arrival is in the
+  destination's time, with your own time under it.
 - **Briefing cards** for departure and arrival: the METAR, runways with the planned runway
   highlighted, and frequencies.
 - **The full OFP** inside FSTrack, plus a link to SimBrief's PDF.

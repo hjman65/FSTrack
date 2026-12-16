@@ -1,5 +1,6 @@
 import io
 import json
+import math
 import sqlite3
 import urllib.error
 from dataclasses import replace
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from fstrack import simbrief
 from fstrack.airports import AirportDB
 from fstrack.logbook import Logbook
+from fstrack.models import haversine_nm
 from fstrack.plan import PlanManager, Settings
 from fstrack.route import progress
 from fstrack.server import create_app
@@ -105,6 +107,18 @@ def test_fetch_uses_userid_for_numbers(monkeypatch, raw):
         simbrief.fetch_ofp("  ")
 
 
+def test_destination_time_zone(raw):
+    def offset(times=None, dest=None):
+        r = {**raw, "times": {**raw["times"], **(times or {})}, "destination": {**raw["destination"], **(dest or {})}}
+        return simbrief.parse_ofp(r)["dest_utc_offset_h"]
+
+    assert offset({"dest_timezone": "-10"}) == -10
+    assert offset({"dest_timezone": "5.5"}) == 5.5
+    assert offset({"dest_timezone": "0"}) == 0
+    assert offset(dest={"timezone": "-8"}) == -8
+    assert offset() is None and offset({"dest_timezone": "999"}) is None
+
+
 def test_dispatch_url():
     assert simbrief.dispatch_url("KSEA", "B738") == "https://www.simbrief.com/system/dispatch.php?orig=KSEA&type=B738"
     assert simbrief.dispatch_url() == "https://www.simbrief.com/system/dispatch.php"
@@ -125,6 +139,44 @@ def test_route_progress(raw):
     # Slow on the ground: no ETA, not "off route"
     gnd = progress(fixes, fixes[0]["lat"], fixes[0]["lon"], 10, now=0, airborne=False)
     assert gnd["dest_eta"] is None and not gnd["off_route"]
+
+
+def test_progress_over_the_date_line():
+    """Haneda to Honolulu: past 180° the flight goes on to the next fixes, in both directions."""
+    pts = [("RJTT", 35.55, 139.78), ("30N160E", 30.0, 160.0), ("29N170E", 29.0, 170.0), ("28N180E", 28.0, 180.0),
+           ("25N170W", 25.0, -170.0), ("PHNL", 21.32, -157.92)]
+
+    def route(points):
+        cum, out = 0.0, []
+        for i, (ident, lat, lon) in enumerate(points):
+            cum += haversine_nm(*points[i - 1][1:], lat, lon) if i else 0
+            out.append({"ident": ident, "lat": lat, "lon": lon, "cum_nm": cum})
+        return out
+
+    fixes = route(pts)
+    # past 28N180E
+    p = progress(fixes, 26.9, -176.0, 500, now=0, start_leg=2)
+    assert p["next"]["ident"] == "25N170W" and not p["off_route"]
+    assert p["to_go_nm"] == pytest.approx(haversine_nm(26.9, -176, 25, -170) + haversine_nm(25, -170, 21.32, -157.92), abs=3)
+    before = progress(fixes, 28.2, 178.0, 500, now=0, start_leg=2)
+    assert before["next"]["ident"] == "28N180E" and before["to_go_nm"] > p["to_go_nm"]
+    back = progress(route(pts[::-1]), 28.2, 178.0, 500, now=0, start_leg=1)
+    assert back["next"]["ident"] == "29N170E"
+
+
+def test_progress_on_a_long_ocean_leg():
+    """The middle of the great circle between two far fixes is on the route, and halfway."""
+    a, b = {"ident": "A", "lat": 45.0, "lon": 170.0, "cum_nm": 0.0}, {"ident": "B", "lat": 45.0, "lon": -160.0}
+    b["cum_nm"] = haversine_nm(45, 170, 45, -160)
+    mid = math.degrees(math.atan(1 / math.cos(math.radians(15))))
+    p = progress([a, b], mid, -175.0, 480, now=0)
+    assert p["xtk_nm"] < 0.5 and p["along_nm"] == pytest.approx(b["cum_nm"] / 2, abs=1)
+
+
+def test_progress_started_mid_flight():
+    """FSTrack restarted on the way, some miles off the route: not back at the first leg."""
+    fixes = [{"ident": str(i), "lat": 30.0, "lon": 140.0 + 5 * i, "cum_nm": 260.0 * i} for i in range(6)]
+    assert progress(fixes, 30.2, 157.0, 480, now=0, start_leg=None)["next"]["ident"] == "4"
 
 
 # ------------------------------------------------------------ plan manager

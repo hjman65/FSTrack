@@ -90,6 +90,11 @@ def _airport(a: dict) -> dict | None:
     }
 
 
+def _utc_offset(*values: float | None) -> float | None:
+    """The first usable offset from UTC, in hours."""
+    return next((v for v in values if v is not None and -12 <= v <= 14), None)
+
+
 def parse_ofp(raw: dict) -> dict:
     """Turn SimBrief's JSON into FSTrack's plan summary (weights in kg)."""
     params, general = _d(raw, "params"), _d(raw, "general")
@@ -159,6 +164,7 @@ def parse_ofp(raw: dict) -> dict:
         "est_air_s": est_air,
         "sched_out": _f(times, "sched_out"),
         "sched_in": _f(times, "sched_in"),
+        "dest_utc_offset_h": _utc_offset(_f(times, "dest_timezone"), _f(_d(raw, "destination"), "timezone")),
         "taxi_out_s": _f(times, "taxi_out"),
         "taxi_in_s": _f(times, "taxi_in"),
         "units": "lb" if units.startswith("lb") else "kg",

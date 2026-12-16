@@ -164,6 +164,10 @@ def test_windows_pipe(setup, monkeypatch):
     got = []
 
     def serve():
+        try:
+            _winapi.ConnectNamedPipe(h)  # reading before anyone has connected fails
+        except OSError:
+            pass  # connected already
         def read(n):
             out = b""
             while len(out) < n:
@@ -177,11 +181,17 @@ def test_windows_pipe(setup, monkeypatch):
 
     th = threading.Thread(target=serve, daemon=True)
     th.start()
-    raw = discord._open_pipe()
-    assert raw is not None
-    pipe = discord.DiscordPipe(raw, "123")
-    pipe.set_activity({"state": "Landed"})
-    th.join(5)
+    done = []
+
+    def client():  # in a thread: a pipe that never answers would hang the tests
+        pipe = discord.DiscordPipe(discord._open_pipe(), "123")
+        pipe.set_activity({"state": "Landed"})
+        pipe.close()
+        done.append(True)
+
+    c = threading.Thread(target=client, daemon=True)
+    c.start()
+    c.join(10)
+    assert done, got
     assert got[0]["client_id"] == "123" and got[1]["args"]["activity"] == {"state": "Landed"}
-    pipe.close()
     _winapi.CloseHandle(h)
