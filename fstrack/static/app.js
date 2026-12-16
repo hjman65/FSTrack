@@ -2002,6 +2002,7 @@ async function loadSettings() {
   $("set-version").textContent = pageVersion ? `v${pageVersion}` : "";
   document.querySelectorAll('input[name="logbook-keep"]').forEach((r) => (r.checked = r.value === (settings.logbook_keep || "all")));
   loadSISettings();
+  loadDiscord();
   loadCleanup();
 }
 // Settings → Logbook: which flights are saved (applies as soon as it's picked), and removing
@@ -2036,6 +2037,31 @@ async function saveSIKey(value) {
 }
 $("si-key-form").addEventListener("submit", (e) => { e.preventDefault(); if ($("si-key").value.trim()) saveSIKey($("si-key").value.trim()); });
 $("si-key-remove").addEventListener("click", () => saveSIKey(""));
+
+// Settings → Discord: the flight on your Discord profile (applies as soon as it's switched).
+const DISCORD_STATUS = {
+  off: "", refused: "Discord didn't accept FSTrack. Switch this off and on to try again.", no_discord: "Waiting for the Discord app on this PC.", connected: "Connected to Discord.",
+};
+let discordTimer = null;
+async function loadDiscord() {
+  clearTimeout(discordTimer);
+  if (STANDALONE) return;
+  let s = null;
+  try { const r = await fetch("api/discord"); if (r.ok) s = await r.json(); } catch { /* offline */ }
+  $("discord-section").classList.toggle("hidden", !s);
+  if (!s) return;
+  $("discord-on").checked = !!settings.discord_presence;
+  $("discord-status").textContent = DISCORD_STATUS[s.status] || "";
+  clearTimeout(discordTimer);
+  if (view === "settings" && s.status !== "off") discordTimer = setTimeout(loadDiscord, 3000);
+}
+$("discord-on").addEventListener("change", async () => {
+  const r = await fetch("api/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ discord_presence: $("discord-on").checked }) }).catch(() => null);
+  if (!r?.ok) showToast("Couldn't save settings");
+  else settings = await r.json();
+  loadDiscord();
+});
 
 async function loadCleanup() {
   if (STANDALONE) return;
@@ -3692,7 +3718,83 @@ map.on("overlayadd overlayremove", (e) => {
   atcLayer.clearLayers();
   if (e.type === "overlayadd") { refreshAtc(); atcTimer = setInterval(refreshAtc, 30e3); } else setMapStatus("atc", null);
 });
+// Day and night: the map darkens from sunset (the sun's upper edge on the horizon) through twilight
+// to full night, where the sun is 18° down and the sky gets no light from it any more. Worked out
+// here from the time (UTC), and drawn again every few seconds as the Earth turns.
+const SUNSET_DEG = -0.833, NIGHT_DEG = -18;
+// Where the sun is straight overhead, in degrees (within about 0.01°).
+function subsolar(ms) {
+  const r = Math.PI / 180, n = ms / 864e5 - 10957.5;  // days since 1 January 2000, 12:00 UTC
+  const g = (357.528 + 0.9856003 * n) * r, tilt = (23.439 - 4e-7 * n) * r;
+  const l = (280.46 + 0.9856474 * n + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * r;
+  const ra = Math.atan2(Math.cos(tilt) * Math.sin(l), Math.cos(l)) / r;
+  const lon = ra - (280.46061837 + 360.98564736629 * n);  // less how far the Earth has turned
+  return { lat: Math.asin(Math.sin(tilt) * Math.sin(l)) / r, lon: ((((lon + 180) % 360) + 360) % 360) - 180 };
+}
+// One small canvas over the view and some way around it, stretched (and so smoothed) by the browser.
+const NightLayer = L.Layer.extend({
+  options: { pane: "tilePane" },
+  onAdd() {
+    this._el = L.DomUtil.create("canvas", "night leaflet-zoom-animated", this.getPane());
+    this._draw();
+    this._timer = setInterval(() => { if (!this._map._animatingZoom) this._draw(); }, 10e3);
+  },
+  onRemove() {
+    clearInterval(this._timer);
+    this._el.remove();
+  },
+  getEvents() {
+    return { viewreset: this._draw, zoom: this._draw, resize: this._draw, move: this._moved, moveend: this._moved, zoomanim: this._zoomTo };
+  },
+  _moved() {  // still inside what's drawn: nothing to do
+    const v = this._map.getPixelBounds(), h = this._map.getPixelWorldBounds().max.y, a = this._area;
+    if (!a || this._zoom !== this._map.getZoom() || v.min.x < a.min.x || v.max.x > a.max.x
+      || Math.max(0, v.min.y) < a.min.y || Math.min(h, v.max.y) > a.max.y) this._draw();
+  },
+  _zoomTo(e) {
+    if (!this._area) return;
+    const at = this._map._latLngToNewLayerPoint(this._corner, e.zoom, e.center);
+    L.DomUtil.setTransform(this._el, at, this._map.getZoomScale(e.zoom, this._zoom));
+  },
+  _draw() {
+    const m = this._map, v = m.getPixelBounds(), size = v.getSize(), world = m.getPixelWorldBounds().max.y;
+    const CELL = 4, N = 1024;
+    const x0 = Math.floor(v.min.x - size.x / 2), y0 = Math.floor(Math.max(0, v.min.y - size.y / 2));
+    const w = Math.ceil((size.x * 2) / CELL), h = Math.ceil((Math.min(world, v.max.y + size.y / 2) - y0) / CELL);
+    this._zoom = m.getZoom();
+    this._area = h > 0 ? L.bounds([x0, y0], [x0 + w * CELL, y0 + h * CELL]) : null;
+    this._el.style.display = h > 0 ? "" : "none";
+    if (h <= 0) return;
+    this._corner = m.unproject([x0, y0]);
+    this._el.width = w; this._el.height = h;
+    this._el.style.width = `${w * CELL}px`; this._el.style.height = `${h * CELL}px`;
+    L.DomUtil.setTransform(this._el, L.point(x0, y0).subtract(m.getPixelOrigin()), 1);
+
+    // Close in it's lighter, so taxiways and stands can still be made out at night.
+    const most = 255 * (0.72 - 0.32 * Math.max(0, Math.min(1, (this._zoom - 9) / 4)));
+    const r = Math.PI / 180, lo = Math.sin(NIGHT_DEG * r), hi = Math.sin(SUNSET_DEG * r);
+    const dark = Uint8Array.from({ length: N + 1 }, (_, i) => {  // by the sine of the sun's height
+      const deg = Math.asin(lo + ((hi - lo) * i) / N) / r;
+      return Math.round((most * (SUNSET_DEG - deg)) / (SUNSET_DEG - NIGHT_DEG));
+    });
+    const sun = subsolar(Date.now()), sinD = Math.sin(sun.lat * r), cosD = Math.cos(sun.lat * r);
+    const cosH = Float64Array.from({ length: w }, (_, x) => Math.cos((((x0 + (x + 0.5) * CELL) / world) * 360 - 180 - sun.lon) * r));
+    const ctx = this._el.getContext("2d"), img = ctx.createImageData(w, h), px = new Uint32Array(img.data.buffer);
+    for (let y = 0; y < h; y++) {
+      const my = Math.PI * (1 - (2 * (y0 + (y + 0.5) * CELL)) / world);  // Mercator: sin and cos of the latitude
+      const a = Math.tanh(my) * sinD, b = cosD / Math.cosh(my);
+      for (let x = 0, i = y * w; x < w; x++, i++) {
+        const k = (a + b * cosH[x] - lo) / (hi - lo);
+        if (k < 1) px[i] = (dark[k > 0 ? Math.round(k * N) : 0] << 24) | 0x140602;  // ABGR: a very dark blue
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  },
+});
+const nightLayer = new NightLayer();
+
 addOverlay(atcLayer, "VATSIM ATC", false);
+addOverlay(nightLayer, "Day and night", false);
 addOverlay(radarGroup, "Weather radar", false);
 addOverlay(metarLayer, "METARs (flight category)", false);
 addOverlay(sigmetLayer, "SIGMETs / AIRMETs", false);

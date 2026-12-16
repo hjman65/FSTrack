@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__, simbrief
 from .airports import AirportDB
 from .diagrams import DiagramError, DiagramStore
+from .discord import DiscordPresence
 from .logbook import Logbook
 from .phone import TOKEN_COOKIE, PairError, PhoneServer
 from .plan import PlanManager, Settings, public_settings
@@ -59,7 +60,8 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
                airports: AirportDB | None = None, weather: Weather | None = None,
                diagrams: DiagramStore | None = None, vatsim: Vatsim | None = None,
                vatsim_atc: VatsimATC | None = None, phone: PhoneServer | None = None,
-               navdata: NavData | None = None, sayintentions: SayIntentions | None = None) -> FastAPI:
+               navdata: NavData | None = None, sayintentions: SayIntentions | None = None,
+               discord: DiscordPresence | None = None) -> FastAPI:
     updater = updater or Updater()
     weather = weather or Weather()
     vatsim = vatsim or Vatsim()
@@ -82,7 +84,11 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         service.start()
+        if discord is not None:
+            discord.start()
         yield
+        if discord is not None:
+            await asyncio.to_thread(discord.stop)
         updater.stop()
         vatsim.stop()
         await asyncio.to_thread(service.stop)
@@ -205,7 +211,16 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     def put_settings(body: dict) -> dict:
         if settings is None:
             raise HTTPException(404, "settings unavailable")
-        return public_settings(settings.update(body))
+        saved = settings.update(body)
+        if discord is not None:
+            discord.wake()
+        return public_settings(saved)
+
+    @app.get("/api/discord")
+    def discord_state() -> dict:
+        if discord is None:
+            raise HTTPException(404, "Discord presence unavailable")
+        return discord.state()
 
     # ----------------------------------------------------------- SimBrief
     def _plans() -> PlanManager:

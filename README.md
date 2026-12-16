@@ -53,6 +53,9 @@ your aircraft, its trail and live instruments. It also records each flight in yo
   X-Plane `acf_tailnum`) and shows a photo of the real aircraft with that registration, when there is
   one, in the hangar and the flight details. Photos come from [Planespotters.net](https://www.planespotters.net/),
   are loaded by your browser straight from there, and are credited to their photographers with a link.
+- **Discord presence** (Settings → Discord, off until you switch it on): your callsign, route, aircraft,
+  altitude, distance to go and flight time on your Discord profile while the sim runs. It talks to the
+  Discord app on the same PC.
 - **Accent colour** of your choice (Settings → Appearance).
 - **Android app.** Pair your phone with FSTrack on the PC and watch the live map over Wi‑Fi.
 - **Some edge cases are handled.** Pausing the sim doesn't break timers. Moving the aircraft in the sim
@@ -180,6 +183,10 @@ overlay, about 5 MB. It keeps them in its data folder and refreshes them once a 
 
 **Live weather overlays**
 
+- **Day and night**: the part of the world where it's night now is darkened, with a gradient through
+  twilight from sunset to full night (sun 18° below the horizon). It moves as the Earth turns, follows
+  real UTC time (not a time set in the sim), and is worked out on your device, with no download. Close
+  in it's lighter, so airports stay readable at night. It stands out most on the satellite map.
 - **Weather radar** for the whole world, as one layer. Where weather radars reach it's their picture, from
   [RainViewer](https://www.rainviewer.com), updated every 5 minutes (free radar images stop at zoom
   level 7, so it looks blurrier when you zoom in further). Over the oceans and everywhere else it's

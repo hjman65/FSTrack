@@ -717,6 +717,8 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .sel-apt-label::before { display: none; }
 
 /* Dark base map: standard OpenStreetMap tiles, colour-inverted (no API key needed), toned to the app's slate blue. */
+/* Over the map and its borders, under the weather. */
+.night { position: absolute; left: 0; top: 0; z-index: 3; pointer-events: none; transform-origin: 0 0; }
 .tiles-dark { filter: invert(1) grayscale(1) brightness(0.8) contrast(1.08) sepia(0.35) hue-rotate(170deg) saturate(1.6); }
 
 .legend { right: 76px; bottom: 24px; padding: 10px 14px; border-radius: 12px; font-size: 12px; display: grid; gap: 6px; }

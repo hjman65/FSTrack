@@ -17,8 +17,9 @@ log = logging.getLogger(__name__)
 # while FSTrack runs, even with the VATSIM layer off (see Vatsim.record_in_background).
 # logbook_keep: "all" keeps every flight; "complete" keeps only flights flown from one airport to
 # another (block off to block on, both airports known) and drops the rest when they end.
+# discord_presence: show the flight on the user's Discord profile (others see it, so off at first).
 DEFAULT_SETTINGS = {"simbrief_user": "", "weight_unit": None, "vatsim_record": True, "logbook_keep": "all",
-                    "sayintentions_dev_key": ""}
+                    "sayintentions_dev_key": "", "discord_presence": False}
 ORIGIN_MATCH_NM = 5.0
 
 
@@ -55,6 +56,8 @@ class Settings:
             clean["vatsim_record"] = bool(changes["vatsim_record"])
         if "sayintentions_dev_key" in changes:
             clean["sayintentions_dev_key"] = "".join(str(changes["sayintentions_dev_key"] or "").split())[:200]
+        if "discord_presence" in changes:
+            clean["discord_presence"] = bool(changes["discord_presence"])
         if "logbook_keep" in changes:
             clean["logbook_keep"] = "complete" if changes["logbook_keep"] == "complete" else "all"
         with self.lock:

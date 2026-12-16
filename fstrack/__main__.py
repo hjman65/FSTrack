@@ -26,6 +26,7 @@ import uvicorn
 from . import __version__, desktop
 from .airports import AirportDB
 from .diagrams import DiagramStore
+from .discord import DiscordPresence
 from .logbook import Logbook
 from .phone import PhoneAccess, PhoneServer
 from .plan import PlanManager, Settings
@@ -187,7 +188,8 @@ def run(args: argparse.Namespace, argv: list[str], log_file: Path) -> None:
     vatsim_atc = VatsimATC(vatsim, AirspaceData(args.data_dir / "vatsim"))
     phone = PhoneServer(PhoneAccess(args.data_dir / "phone.json"), args.phone_port or args.port + 1)
     app = create_app(service, logbook, updater, plans, settings, airports, diagrams=diagrams,
-                     vatsim=vatsim, vatsim_atc=vatsim_atc, phone=phone)
+                     vatsim=vatsim, vatsim_atc=vatsim_atc, phone=phone,
+                     discord=DiscordPresence(service, settings))
     phone.attach(app)
     if phone.access.enabled:
         phone.start()
