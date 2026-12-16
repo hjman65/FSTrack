@@ -677,7 +677,14 @@ function loadTrail(id) {
     // The log fills in its own stretch; what the page has from before and after it stays.
     const firstT = d.track[0][0];
     const before = trailPts.filter((p) => p[4] < firstT - 0.5), after = trailPts.filter((p) => p[4] > lastT);
-    trailPts = unwrapBack(before.concat(logged, after));
+    trailPts = before.concat(logged, after);
+    // The log has real longitudes, but the aircraft's are kept continuous since the page was opened
+    // (Haneda is -220° after flying there from Honolulu): put the line on the aircraft's copy of
+    // the world, or the two would be joined by a line right across the map.
+    const newest = own.queue[own.queue.length - 1];
+    if (newest) trailPts.push([newest.lat, newest.lon]);
+    unwrapBack(trailPts);
+    if (newest) trailPts.pop();
     drawTrail();
   }).catch(() => { if (n === trailLoads) setTimeout(() => trailFlightId === id && loadTrail(id), 5000); });
 }
