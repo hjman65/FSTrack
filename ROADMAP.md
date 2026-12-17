@@ -5,11 +5,12 @@ the commit history has the rest. Current version: see `fstrack/__init__.py`.
 
 ## Next
 
-1. **A smoother map, the dark one above all.** It sometimes feels sluggish. First suspect: the dark map is the
-   normal one with its colours inverted by the browser, which has to be redone as it moves. Measure first.
+Nothing decided: pick from the ideas below.
 
 ## Small fixes
 
+- The weather radar halves the map's frame rate on PCs without a fast graphics chip, on any base map: it's two
+  see-through layers. Draw them already see-through instead.
 - README: the Live map bullet still describes the instrument strip. It became a tab on the flight card
   in v0.12.1.
 - GitHub releases before v0.18.0 have no notes, and new ones are filled in by hand from the release commit's

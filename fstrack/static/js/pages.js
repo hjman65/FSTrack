@@ -83,7 +83,7 @@ function routeMapBase(el) {
     el._borders?.remove();
     el._borders = name === "Satellite" ? satelliteBorders().addTo(el._mini) : null;
     const src = baseLayers[name];
-    el._base = L.tileLayer(src._url, { ...src.options }).addTo(el._mini);
+    el._base = (name === "Dark" ? darkMap : L.tileLayer)(src._url, { ...src.options }).addTo(el._mini);
     el._baseName = name;
   }
   const size = `${el.clientWidth}x${el.clientHeight}`;

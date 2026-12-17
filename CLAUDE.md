@@ -60,6 +60,8 @@ To find the right script, run `head -qn1 fstrack/static/js/*.js` and open only t
 - **The scripts in `static/js/` share one set of names and load in the order `index.html` lists them.** A
   function can use anything from any file once the page has loaded, but code that runs while it loads can
   only use files listed above it. What contacts the server at start-up goes in `start.js`, which is last.
+- **Keep the map smooth.** No CSS `filter` over the map or anything large that moves with it: the dark map did
+  that and it halved the frame rate. Change the tiles once as they arrive instead (`DarkTiles` in `map.js`).
 - **New static files:** add a new script to `index.html` too. `pyproject.toml` lists the static folders to
   package.
 

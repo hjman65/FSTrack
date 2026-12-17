@@ -75,13 +75,59 @@ const FollowControl = L.Control.extend({
 });
 new FollowControl().addTo(map);
 L.control.zoom({ position: "bottomright" }).addTo(map);
-// All base maps are free and need no API key. "Dark" is the standard OpenStreetMap map
-// with a colour-inverting filter (see .tiles-dark in style.css).
+// The dark map is the standard OpenStreetMap map with its colours inverted, toned to the app's slate blue. Each
+// tile is darkened once, when it arrives. A CSS filter over the map looks the same, but the browser works it
+// out again for the whole screen on every frame, which halved the frame rate on PCs without a fast graphics chip.
+const DARKEN = "invert(1) grayscale(1) brightness(0.8) contrast(1.08) sepia(0.35) hue-rotate(170deg) saturate(1.6)";
+// Tiles come in bunches: only a few are darkened per frame, so that doesn't make the map stutter.
+const toDarken = [];
+function darkenSome() {
+  const start = performance.now();
+  for (let n = 0; n < 3 && toDarken.length && performance.now() - start < 5; n++) toDarken.shift()();
+  if (toDarken.length) requestAnimationFrame(darkenSome);
+}
+function darkenSoon(draw) {
+  if (toDarken.push(draw) === 1) requestAnimationFrame(darkenSome);
+}
+const DarkTiles = L.TileLayer.extend({
+  initialize(url, options) {
+    L.TileLayer.prototype.initialize.call(this, url, options);
+    this.on("tileunload tileabort", (e) => e.tile.drop());
+  },
+  // A canvas that Leaflet can treat as the <img> it expects: `complete` tells it not to throw away the
+  // loaded tiles when zooming, as they're shown until the new ones are there.
+  createTile(coords, done) {
+    const tile = document.createElement("canvas"), img = new Image(), { x, y } = this.getTileSize();
+    tile.width = x;
+    tile.height = y;
+    tile.className = "dark-tile";
+    tile.complete = false;
+    let dropped = false;
+    tile.drop = () => { dropped = true; img.onload = img.onerror = null; if (!tile.complete) img.src = ""; };  // stops the download
+    const draw = () => {
+      if (dropped) return;
+      const ctx = tile.getContext("2d");
+      ctx.filter = DARKEN;
+      ctx.drawImage(img, 0, 0, x, y);
+      tile.complete = true;
+      done(null, tile);
+    };
+    const failed = (e) => { if (!dropped) { tile.complete = true; done(e, tile); } };
+    img.onload = () => img.decode().then(() => darkenSoon(draw), failed);  // unpacked beforehand, not while drawing
+    img.onerror = failed;
+    img.src = this.getTileUrl(coords);
+    return tile;
+  },
+});
+// Browsers that can't draw with a filter (older Safari) get it over the whole map after all.
+const CAN_DARKEN = "filter" in CanvasRenderingContext2D.prototype;
+const darkMap = (url, options) => (CAN_DARKEN ? new DarkTiles(url, options)
+  : L.tileLayer(url, options).on("add", (e) => { e.target.getContainer().style.filter = DARKEN; }));
+
+// All base maps are free and need no API key.
 const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
 const baseLayers = {
-  Dark: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19, className: "tiles-dark", attribution: OSM_ATTR,
-  }),
+  Dark: darkMap("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: OSM_ATTR }),
   Streets: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: OSM_ATTR }),
   Terrain: L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", {
     maxZoom: 19, maxNativeZoom: 17, subdomains: "abc",
