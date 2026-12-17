@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import tempfile
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 from . import __version__, simbrief
 from .airports import AirportDB
@@ -22,7 +26,7 @@ from .plan import PlanManager, Settings, public_settings
 from .service import TrackerService
 from .taxi import TaxiRoutes
 from .updater import Updater
-from . import importer
+from . import backup, importer
 from .navdata import NavData, pilot_route
 from .sayintentions import SayIntentions
 from .vatsim import Vatsim, VatsimError
@@ -31,6 +35,8 @@ from .weather import Weather, WeatherError
 
 STATIC = Path(__file__).parent / "static"
 LIVE_INTERVAL_S = 0.25
+BACKUP_TYPE = "application/vnd.sqlite3"
+MAX_BACKUP_BYTES = 4_000_000_000
 
 
 class PageFiles(StaticFiles):
@@ -443,6 +449,52 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
             return {**importer.save(got["flights"], logbook, only_complete=only), "skipped": got["skipped"]}
         return await asyncio.to_thread(run)
 
+    # The whole logbook as one file, and back.
+    @app.get("/api/logbook/backup")
+    async def logbook_backup() -> FileResponse:
+        folder = Path(tempfile.mkdtemp(prefix="fstrack-"))
+        try:
+            await asyncio.to_thread(backup.save_copy, logbook, folder / "logbook.db")
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        return FileResponse(folder / "logbook.db", media_type=BACKUP_TYPE,
+                            filename=time.strftime("FSTrack logbook %Y-%m-%d.db"), headers={"Cache-Control": "no-store"},
+                            background=BackgroundTask(shutil.rmtree, folder, ignore_errors=True))
+
+    @app.post("/api/logbook/restore")
+    async def logbook_restore(request: Request, check: bool = False) -> dict:
+        """body: a backup file. With check, only says what's in it."""
+        # A type other websites can't send here without asking first, which FSTrack never allows.
+        if request.headers.get("content-type") != BACKUP_TYPE:
+            raise HTTPException(415, "Send a logbook backup.")
+
+        def run(path: Path) -> dict:
+            if check:
+                return {**backup.look_at(path), "now": len(logbook.list_flights(limit=1_000_000))}
+            if service.tracker.flight_id is not None:
+                raise HTTPException(409, "A flight is in progress. Restore the backup when it's over.")
+            backup.look_at(path)  # before touching anything
+            service.tracker.close_left_over()
+            out = backup.restore(logbook, path, logbook.path.parent / "backups" if logbook.path else None)
+            service.tracker.hangar.reload()
+            return out
+
+        folder = Path(tempfile.mkdtemp(prefix="fstrack-"))
+        try:
+            size = 0
+            with (folder / "restore.db").open("wb") as f:
+                async for part in request.stream():
+                    size += len(part)
+                    if size > MAX_BACKUP_BYTES:
+                        raise HTTPException(413, "That file is too big to be a logbook backup.")
+                    f.write(part)
+            return await asyncio.to_thread(run, folder / "restore.db")
+        except backup.BackupError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
     @app.get("/api/flights/not-complete")
     def not_complete() -> dict:
         return {"count": logbook.count_not_complete()}
@@ -480,16 +532,26 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     @app.websocket("/ws/live")
     async def live(ws: WebSocket) -> None:
         await ws.accept()
+
+        async def until_gone() -> None:
+            while (await ws.receive())["type"] != "websocket.disconnect":
+                pass
+
+        # Listened for, since a send only fails when there's something new to send: with no sim this would
+        # go on after the page has gone, and FSTrack can't close while it does.
+        gone = asyncio.create_task(until_gone())
         last = None
         try:
-            while True:
+            while not gone.done():
                 snap = json.dumps(snapshot())
                 if snap != last:
                     await ws.send_text(snap)
                     last = snap
-                await asyncio.sleep(LIVE_INTERVAL_S)
+                await asyncio.wait({gone}, timeout=LIVE_INTERVAL_S)
         except (WebSocketDisconnect, RuntimeError):
             pass
+        finally:
+            gone.cancel()
 
     app.mount("/static", PageFiles(directory=STATIC), name="static")
     return app

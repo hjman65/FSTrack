@@ -50,6 +50,9 @@ your aircraft, its trail and live instruments. It also records each flight in yo
 - **Only completed flights, if you like** (Settings → Logbook): keep every flight, or only those flown
   from one airport to another, dropping any that start in the air, end early or have an airport
   FSTrack can't name (shown as ????). Flights like that already in the logbook can be removed there too.
+- **Back up and restore** (Settings → Logbook): save every flight, its line and flight plan, and your hangar
+  to one file, and put it back later or on another PC. Restoring shows what's in the file first, and keeps a
+  copy of the logbook it replaces in the data folder, under `backups` (the last five).
 - **Hangar** with every aircraft you've flown: hours, flights, distance and landings for each, and a page
   per aircraft with its hours by month, landing ratings, top routes, airports and recent flights.
   Add aircraft yourself before flying them, and edit any of them: its type, registration and a name of your

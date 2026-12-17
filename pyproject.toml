@@ -29,4 +29,4 @@ version = { attr = "fstrack.__version__" }
 include = ["fstrack*"]
 
 [tool.setuptools.package-data]
-fstrack = ["static/*", "static/vendor/leaflet/*", "static/vendor/leaflet/images/*", "static/vendor/fonts/*"]
+fstrack = ["static/*", "static/js/*", "static/vendor/leaflet/*", "static/vendor/leaflet/images/*", "static/vendor/fonts/*"]

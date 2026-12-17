@@ -27,7 +27,7 @@ Most modules start with a docstring explaining how they work and why. Read it be
 | Start-up, window, self-update | `fstrack/__main__.py`, `desktop.py`, `updater.py` |
 | Sim connectors, all producing `Telemetry` (`models.py`) | `fstrack/sources/` |
 | Sim polling thread, flight phases, storage | `service.py` -> `tracker.py` -> `logbook.py` (SQLite) |
-| Hangar, importing flights | `hangar.py`, `importer.py` |
+| Hangar, importing flights, logbook backup | `hangar.py`, `importer.py`, `backup.py` |
 | HTTP API and `/ws/live` | `server.py` |
 | Settings, SimBrief plan, route progress | `plan.py`, `simbrief.py`, `route.py` |
 | VATSIM pilots, ATC, flight paths | `vatsim.py`, `vatsim_atc.py`, `trails.py`, `navdata.py`, `faa.py` |
@@ -35,12 +35,11 @@ Most modules start with a docstring explaining how they work and why. Read it be
 | Weather | `weather.py`, `gfs.py` |
 | SayIntentions, Discord | `sayintentions.py`, `discord.py` |
 | Phone pairing; the API when there's no PC | `phone.py`; `standalone.py` |
-| Web page | `fstrack/static/index.html`, `style.css`, `app.js` |
+| Web page | `fstrack/static/index.html`, `style.css`, `js/` (one file per area; the first line says what's in it) |
 | Android app (Kotlin) | `android/` |
 | 24/7 VATSIM recorder (Cloudflare Worker) | `cloud/vatsim-recorder/` |
 
-`app.js` is over 4,000 lines: don't read it whole. List its sections with
-`grep -nE '^// -{5,}' fstrack/static/app.js`, then read only the part you need.
+To find the right script, run `head -qn1 fstrack/static/js/*.js` and open only the ones you need.
 
 ## Things that are easy to break
 
@@ -58,8 +57,11 @@ Most modules start with a docstring explaining how they work and why. Read it be
   replace this with predicted positions. VATSIM has no position-history API.
 - **The VATSIM recorder is on Cloudflare's free plan**: 10 ms CPU per Worker call (so the work happens in
   the Durable Object) and 100,000 rows written a day.
-- **New static files:** `pyproject.toml` lists the static folders to package, and `tests/test_static.py`
-  expects `app.js` to be the only script.
+- **The scripts in `static/js/` share one set of names and load in the order `index.html` lists them.** A
+  function can use anything from any file once the page has loaded, but code that runs while it loads can
+  only use files listed above it. What contacts the server at start-up goes in `start.js`, which is last.
+- **New static files:** add a new script to `index.html` too. `pyproject.toml` lists the static folders to
+  package.
 
 ## Conventions
 

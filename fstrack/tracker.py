@@ -186,6 +186,12 @@ class FlightTracker:
         log.info("Closing with flight %s going: left open to carry on", self.flight_id)
         return []
 
+    def close_left_over(self) -> None:
+        """Don't carry on the flight left going when FSTrack last closed (the logbook is being replaced)."""
+        left, self.resumable = self.resumable, None
+        if left is not None:
+            self._close_left_over(left[0])
+
     def _try_resume(self, t: Telemetry) -> list[str]:
         row, last = self.resumable
         self.resumable = None

@@ -49,9 +49,10 @@ jobs:
             try {
               $s = Invoke-RestMethod http://127.0.0.1:8787/api/status
               $page = Invoke-WebRequest http://127.0.0.1:8787/ -UseBasicParsing
-              $js = Invoke-WebRequest http://127.0.0.1:8787/static/app.js -UseBasicParsing
+              $scripts = [regex]::Matches($page.Content, 'static/js/\w+\.js')
+              foreach ($script in $scripts) { Invoke-WebRequest "http://127.0.0.1:8787/$($script.Value)" -UseBasicParsing | Out-Null }  # fails if one is missing
               $leaflet = Invoke-WebRequest http://127.0.0.1:8787/static/vendor/leaflet/leaflet.js -UseBasicParsing
-              $ok = $s.connected -and $page.Content.Contains("FSTrack") -and $js.StatusCode -eq 200 -and $leaflet.StatusCode -eq 200
+              $ok = $s.connected -and $page.Content.Contains("FSTrack") -and $scripts.Count -gt 0 -and $leaflet.StatusCode -eq 200
             } catch {}
           }
           # The onefile exe runs as two processes (bootloader + app): stop both.

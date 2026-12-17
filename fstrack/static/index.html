@@ -439,6 +439,16 @@
             <span id="lb-clean-text" class="muted small"></span>
             <button id="lb-clean-btn" class="btn" type="button">Remove them</button>
           </div>
+          <div id="lb-backup" class="backup">
+            <b>Backup</b>
+            <p class="muted small">One file with every flight, its line and flight plan, and your hangar. Keep it somewhere other than
+              this PC. Photos and settings aren't in it.</p>
+            <div class="row wrap">
+              <a id="lb-backup-save" class="btn" href="api/logbook/backup" download>Save a backup</a>
+              <button id="lb-restore" class="btn" type="button">Restore a backup…</button>
+              <input id="lb-restore-file" type="file" accept=".db" hidden>
+            </div>
+          </div>
         </section>
 
         <section class="panel-card settings">
@@ -593,6 +603,24 @@
   </main>
 
   <script src="static/vendor/leaflet/leaflet.js"></script>
-  <script src="static/app.js"></script>
+  <!-- The order matters: start.js last. See CLAUDE.md. -->
+  <script src="static/js/helpers.js"></script>
+  <script src="static/js/map.js"></script>
+  <script src="static/js/views.js"></script>
+  <script src="static/js/live.js"></script>
+  <script src="static/js/logbook.js"></script>
+  <script src="static/js/hangar.js"></script>
+  <script src="static/js/pages.js"></script>
+  <script src="static/js/feed.js"></script>
+  <script src="static/js/sayintentions.js"></script>
+  <script src="static/js/import.js"></script>
+  <script src="static/js/settings.js"></script>
+  <script src="static/js/plan.js"></script>
+  <script src="static/js/airports.js"></script>
+  <script src="static/js/weather.js"></script>
+  <script src="static/js/traffic.js"></script>
+  <script src="static/js/atc.js"></script>
+  <script src="static/js/diagrams.js"></script>
+  <script src="static/js/start.js"></script>
 </body>
 </html>

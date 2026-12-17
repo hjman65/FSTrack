@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi.testclient import TestClient
 
 from fstrack.logbook import Logbook
@@ -20,7 +22,7 @@ def test_api_and_live_socket():
     client, fid = make_client()
     with client:
         assert "FSTrack" in client.get("/").text
-        assert client.get("/static/app.js").status_code == 200
+        assert client.get("/static/js/start.js").status_code == 200
 
         # The demo source may already have started a live flight: only check the saved one.
         flights = client.get("/api/flights").json()
@@ -91,3 +93,22 @@ def test_remove_flights_that_are_not_complete():
         assert client.get("/api/flights/not-complete").json() == {"count": 0}
         assert client.delete("/api/flights/not-complete").json() == {"deleted": 0}
         assert client.get(f"/api/flights/{fid}").status_code == 200
+
+
+def test_live_feed_ends_with_the_page_when_nothing_changes():
+    """With no sim there's nothing new to send, which is when a page that's gone is easy to miss."""
+    logbook = Logbook(":memory:")
+    app = create_app(TrackerService([], FlightTracker(logbook)), logbook)
+    said = [{"type": "websocket.connect"}, {"type": "websocket.disconnect", "code": 1001}]
+    sent = []
+
+    async def receive():
+        return said.pop(0)
+
+    async def send(message):
+        sent.append(message["type"])
+
+    scope = {"type": "websocket", "path": "/ws/live", "raw_path": b"/ws/live", "query_string": b"", "headers": [],
+             "scheme": "ws", "root_path": "", "subprotocols": []}
+    asyncio.run(asyncio.wait_for(app(scope, receive, send), timeout=5))
+    assert sent[0] == "websocket.accept"

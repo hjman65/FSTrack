@@ -206,7 +206,7 @@ body:not(.mapview) .mapui-only { display: none !important; }
 .routemap.world { height: auto; aspect-ratio: 16 / 9; }  /* no plan: the whole world, once */
 .routemap { overflow: hidden; isolation: isolate; }
 .routemap .rm-tiles { position: absolute; inset: 0; background: var(--ocean); z-index: 0; }
-/* The forecast's tiles are a pixel larger than they're shown, unless they overlap (sizeTile in app.js). */
+/* The forecast's tiles are a pixel larger than they're shown, unless they overlap (sizeTile in js/weather.js). */
 .leaflet-container canvas.leaflet-tile { object-fit: none; object-position: 0 0; }
 .routemap .rm-over { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
 .routemap .rm-tiles .leaflet-control-attribution { font-size: 9.5px; line-height: 1.5; padding: 0 5px;
@@ -449,6 +449,8 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 .choice input { width: 18px; height: 18px; margin: 1px 0 0; flex: none; accent-color: var(--accent); }
 .choice span { display: flex; flex-direction: column; gap: 3px; }
 .choice b { font-weight: 500; color: var(--text); }
+.backup { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.backup p { margin: 4px 0 10px; }
 #lb-clean { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); gap: 10px; }
 .settings .toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .settings .toggle input, .toggle input { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; }

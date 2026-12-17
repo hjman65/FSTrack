@@ -55,6 +55,11 @@ class Hangar:
             logbook.db.commit()
             self._load()
 
+    def reload(self) -> None:
+        """After the logbook was replaced (a backup restored)."""
+        with self.logbook.lock:
+            self._load()
+
     def _load(self) -> None:
         rows = self.logbook.db.execute("SELECT * FROM hangar_corrections").fetchall()
         self._fix: dict[Key, Key] = {(r[0], r[1]): (r[2], r[3]) for r in rows}
