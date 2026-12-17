@@ -181,3 +181,32 @@ def test_flight_file_left_behind_is_not_a_flight(tmp_path, monkeypatch):
     old = time.time() - 3600
     os.utime(path, (old, old))
     assert not SayIntentions(get_json=client_closed).running()["running"]
+
+
+def test_airport_lookup_with_a_typed_account_key():
+    fake, asked, keys = FakeSI(), [], {"dev": "DEVKEY", "account": ""}
+
+    def get(url, headers=None, timeout=0):
+        asked.append(url)
+        return fake(url, headers, timeout)
+
+    phone = SayIntentions(dev_key=lambda: keys["dev"], account_key=lambda: keys["account"], get_json=get, clock=Clock())
+    assert phone.airport("KSEA")["problem"] == "account" and not asked
+    keys["account"] = "TYPED"
+    r = phone.airport("KSEA")
+    assert r["atis"] == "Information Bravo..." and r["comms"][0]["freq"] == "119.9"
+    assert fake.calls[0][1]["api_key"] == "TYPED" and fake.calls[0][2] == {"X-Developer-Key": "DEVKEY"}
+    assert LOCAL_URL not in asked  # there's no SayIntentions client on a phone
+
+
+def test_frequencies_stay_when_saying_what_they_are_for_needs_a_flight():
+    fake, clock = FakeSI(), Clock()
+
+    def get(url, headers=None, timeout=0):
+        return {"error": "No active flight could be found."} if "getAirSpaceFrequencies" in url else fake(url, headers, timeout)
+
+    phone = SayIntentions(dev_key=lambda: "D", account_key=lambda: "A", get_json=get, clock=clock, airport=lambda c: (47.45, -122.31))
+    first = phone.airport("KSEA")
+    clock.t += 2
+    again = phone.airport("KSEA")
+    assert first["more"] and not again["more"] and again["comms"] == first["comms"] and again["problem"] is None

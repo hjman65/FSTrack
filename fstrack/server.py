@@ -23,7 +23,7 @@ from .service import TrackerService
 from .taxi import TaxiRoutes
 from .updater import Updater
 from . import importer
-from .navdata import NavData
+from .navdata import NavData, pilot_route
 from .sayintentions import SayIntentions
 from .vatsim import Vatsim, VatsimError
 from .vatsim_atc import AirspaceData, VatsimATC
@@ -310,6 +310,7 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     # -------------------------------------------------------------- VATSIM
     @app.get("/api/vatsim")
     async def vatsim_pilots(south: float, west: float, north: float, east: float, since: str | None = None) -> dict:
+        navdata.load_async()  # ready for when one is clicked
         try:
             return await asyncio.to_thread(vatsim.pilots_in, south, west, north, east, since)
         except VatsimError as exc:
@@ -327,21 +328,13 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     @app.get("/api/vatsim/route/{callsign}")
     async def vatsim_route(callsign: str) -> dict:
         """A pilot's filed route as points on the map, from their departure to their arrival."""
-        def get() -> dict:
-            fp = vatsim.flight_plan(callsign)
-            if fp is None:
-                raise HTTPException(404, "no flight plan")
-            def airport(code: str) -> dict | None:
-                a = airports.get(code) if airports is not None and code else None
-                return {"ident": a.ident, "lat": a.lat, "lon": a.lon} if a else None
-
-            dep, arr = airport(fp["departure"]), airport(fp["arrival"])
-            out = navdata.route(fp["route"], dep, arr) if fp["route"] else {"points": [], "unplaced": [], "source": ""}
-            return {"callsign": callsign, **fp, **out}
         try:
-            return await asyncio.to_thread(get)
+            out = await asyncio.to_thread(pilot_route, callsign, vatsim, airports, navdata)
         except VatsimError as exc:
             raise HTTPException(503, str(exc)) from exc
+        if out is None:
+            raise HTTPException(404, "no flight plan")
+        return out
 
     @app.get("/api/vatsim/atc")
     async def vatsim_controllers() -> dict:

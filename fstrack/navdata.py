@@ -4,12 +4,13 @@ Where they come from:
 - X-Plane's own navigation data, if X-Plane 11 or 12 is installed on this PC (found through the
   x-plane_install_NN.txt file X-Plane keeps): every waypoint, VOR, NDB and airway. Its Custom Data
   folder (where navigation data updates go) is preferred over the data it shipped with.
-- Otherwise the public-domain OurAirports navaids (VORs and NDBs only), downloaded once into the
-  data folder next to the airports.
+- Otherwise, as on the phone without a PC: the FAA's waypoints, navaids and airways for the US (see
+  faa.py), and the public-domain OurAirports navaids (VORs and NDBs only) for the rest of the world.
+  Both are downloaded into the data folder next to the airports.
 
 Either way, coordinates written in the route itself (31N030W, 5530N) and airports are understood.
 Whatever can't be placed is left out: the route is then drawn straight between the points that
-could be. Nothing is loaded until the first route is asked for.
+could be. Nothing is loaded until VATSIM pilots are shown.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import urllib.request
 from collections import OrderedDict, deque
 from pathlib import Path
 
+from . import faa
 from .models import haversine_nm
 
 log = logging.getLogger(__name__)
@@ -88,11 +90,12 @@ class NavData:
         self._nav_dirs = nav_dirs  # None: look for X-Plane when first needed
         self._download = download
         self._lock = threading.Lock()
-        self._loaded = False
+        self._loaded = self._started = False
         self.source = ""
         self.pos: dict[tuple[str, str], tuple[float, float]] = {}  # (ident, region) -> position
         self.by_ident: dict[str, list[tuple[str, str]]] = {}
         self.airways: dict[str, dict[tuple[str, str], set[tuple[str, str]]]] = {}
+        self._all_airways = False  # True when airways worldwide are known, not just some
         self._routes: OrderedDict[tuple, dict] = OrderedDict()
 
     # ------------------------------------------------------------------ loading
@@ -101,6 +104,12 @@ class NavData:
         if key not in self.pos:
             self.pos[key] = (lat, lon)
             self.by_ident.setdefault(ident, []).append(key)
+
+    def load_async(self) -> None:
+        """Start loading in the background, so the first route clicked doesn't wait for a download."""
+        if not self._started:
+            self._started = True
+            threading.Thread(target=self.load, name="navdata", daemon=True).start()
 
     def load(self) -> None:
         with self._lock:
@@ -112,6 +121,7 @@ class NavData:
                 if dirs:
                     self._load_xplane(dirs)
                 else:
+                    self._load_faa()
                     self._load_navaids()
             except Exception as exc:  # noqa: BLE001 - routes are drawn straight without it
                 log.warning("Couldn't load navigation data: %s", exc)
@@ -147,7 +157,33 @@ class NavData:
                     graph = self.airways.setdefault(name, {})
                     graph.setdefault(a, set()).add(b)
                     graph.setdefault(b, set()).add(a)
+            self._all_airways = True
         self.source = f"X-Plane ({fix.parent})" if fix else ""
+
+    def _load_faa(self) -> None:
+        data = faa.load(self.data_dir, self._download) if self.data_dir is not None else None
+        if not data:
+            return
+        for ident, lat, lon in data["points"]:
+            self._add(ident, _place(lat, lon), lat, lon)
+        for name, idents in data["airways"]:
+            # Airways list their points by name only. A name used twice means the one nearest the
+            # point before; the first is placed from the first name there's only one of.
+            at = next((self.pos[k[0]] for k in (self.by_ident.get(i, ()) for i in idents) if len(k) == 1), None)
+            last = None
+            for ident in idents:
+                keys = self.by_ident.get(ident)
+                if not keys or at is None:
+                    last = None
+                    continue
+                key = min(keys, key=lambda k: _dist(at, self.pos[k]))
+                at = self.pos[key]
+                if last:
+                    graph = self.airways.setdefault(name, {})
+                    graph.setdefault(last, set()).add(key)
+                    graph.setdefault(key, set()).add(last)
+                last = key
+        self.source = f"FAA {data['cycle']}"
 
     def _load_navaids(self) -> None:
         if self.data_dir is None:
@@ -164,10 +200,12 @@ class NavData:
         with path.open(encoding="utf-8", newline="") as f:
             for r in csv.DictReader(f):
                 try:
-                    self._add(r["ident"].strip().upper(), r.get("iso_country") or "", float(r["latitude_deg"]), float(r["longitude_deg"]))
+                    ident, lat, lon = r["ident"].strip().upper(), float(r["latitude_deg"]), float(r["longitude_deg"])
                 except (KeyError, ValueError):
                     continue
-        self.source = "OurAirports navaids"
+                if all(_dist(self.pos[k], (lat, lon)) > 5 for k in self.by_ident.get(ident, ())):  # not the FAA's again
+                    self._add(ident, _place(lat, lon), lat, lon)
+        self.source = " + ".join(filter(None, (self.source, "OurAirports navaids")))
 
     # ---------------------------------------------------------------- routes
     def route(self, route: str, dep: dict | None, arr: dict | None) -> dict:
@@ -213,7 +251,7 @@ class NavData:
             if tok in self.airways and points and points[-1]["key"] in self.airways[tok]:
                 airway = tok  # flown from the last point to the next one along this airway
                 continue
-            if AIRWAY.match(tok) and (tok in self.airways or not self.airways):
+            if AIRWAY.match(tok) and (tok in self.airways or not self._all_airways):
                 airway = None  # an airway that can't be followed, not the beacon that shares its name (A1)
                 continue
             keys = self.by_ident.get(tok)
@@ -267,6 +305,27 @@ class NavData:
             if len(prev) > 2000:
                 break
         return [a, b]
+
+
+def pilot_route(callsign: str, vatsim, airports, navdata: NavData) -> dict | None:
+    """A VATSIM pilot's filed route as points on the map, from their departure to their arrival.
+    None without a flight plan."""
+    fp = vatsim.flight_plan(callsign)
+    if fp is None:
+        return None
+
+    def airport(code: str) -> dict | None:
+        a = airports.get(code) if airports is not None and code else None
+        return {"ident": a.ident, "lat": a.lat, "lon": a.lon} if a else None
+
+    dep, arr = airport(fp["departure"]), airport(fp["arrival"])
+    out = navdata.route(fp["route"], dep, arr) if fp["route"] else {"points": [], "unplaced": [], "source": ""}
+    return {"callsign": callsign, **fp, **out}
+
+
+def _place(lat: float, lon: float) -> str:
+    """Tells points of the same name apart where the data gives no region."""
+    return f"{lat:.2f},{lon:.2f}"
 
 
 def _dist(ref, pos) -> float:

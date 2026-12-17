@@ -19,14 +19,15 @@ log = logging.getLogger(__name__)
 # another (block off to block on, both airports known) and drops the rest when they end.
 # discord_presence: show the flight on the user's Discord profile (others see it, so off at first).
 DEFAULT_SETTINGS = {"simbrief_user": "", "weight_unit": None, "vatsim_record": True, "logbook_keep": "all",
-                    "sayintentions_dev_key": "", "discord_presence": False}
+                    "sayintentions_dev_key": "", "sayintentions_account_key": "", "discord_presence": False}
 ORIGIN_MATCH_NM = 5.0
 
 
 def public_settings(s: dict) -> dict:
-    """Settings as pages see them: the SayIntentions developer key only as whether there is one."""
+    """Settings as pages see them: the SayIntentions keys only as whether there are any."""
     s = dict(s)
     s["sayintentions_key_set"] = bool(s.pop("sayintentions_dev_key", ""))
+    s["sayintentions_account_set"] = bool(s.pop("sayintentions_account_key", ""))
     return s
 
 
@@ -54,8 +55,9 @@ class Settings:
             clean["weight_unit"] = changes["weight_unit"] if changes["weight_unit"] in ("kg", "lb") else None
         if "vatsim_record" in changes:
             clean["vatsim_record"] = bool(changes["vatsim_record"])
-        if "sayintentions_dev_key" in changes:
-            clean["sayintentions_dev_key"] = "".join(str(changes["sayintentions_dev_key"] or "").split())[:200]
+        for key in ("sayintentions_dev_key", "sayintentions_account_key"):
+            if key in changes:
+                clean[key] = "".join(str(changes[key] or "").split())[:200]
         if "discord_presence" in changes:
             clean["discord_presence"] = bool(changes["discord_presence"])
         if "logbook_keep" in changes:

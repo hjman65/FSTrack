@@ -67,10 +67,15 @@
       <div id="flightcard" class="card fc">
         <div class="fc-top">
           <span id="phase" class="phase idle">No flight</span>
+          <span id="fc-mini" class="mini-sum"></span>
           <div class="fc-tabs" role="tablist">
             <button class="fc-tab active" role="tab" data-pane="flight">Flight</button>
             <button class="fc-tab" role="tab" data-pane="inst">Instruments</button>
           </div>
+          <span class="fc-acts">
+            <button class="iconbtn minbtn" type="button" title="Minimize" aria-label="Minimize" aria-expanded="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/><path class="plus" d="M12 6v12"/></svg></button>
+          </span>
         </div>
 
         <div id="fc-pane-flight" class="fc-pane">
@@ -127,8 +132,13 @@
       <div id="trafficcard" class="card fc tc hidden">
         <div class="fc-top">
           <span id="tc-src" class="phase"></span>
-          <button id="tc-close" class="iconbtn" title="Close (or click an empty part of the map)" aria-label="Close">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          <span id="tc-mini" class="mini-sum"></span>
+          <span class="fc-acts">
+            <button class="iconbtn minbtn" type="button" title="Minimize" aria-label="Minimize" aria-expanded="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/><path class="plus" d="M12 6v12"/></svg></button>
+            <button id="tc-close" class="iconbtn" title="Close (or click an empty part of the map)" aria-label="Close">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          </span>
         </div>
         <div class="fc-id"><span id="tc-callsign" class="callsign"></span><span id="tc-type" class="actype"></span></div>
         <div id="tc-sub" class="fc-note"></div>
@@ -158,8 +168,13 @@
       <div id="airportcard" class="card fc hidden">
         <div class="fc-top">
           <span class="phase airport">Airport</span>
-          <button id="ap-close" class="iconbtn" title="Close (or click an empty part of the map)" aria-label="Close">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          <span id="ap-mini" class="mini-sum"></span>
+          <span class="fc-acts">
+            <button class="iconbtn minbtn" type="button" title="Minimize" aria-label="Minimize" aria-expanded="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/><path class="plus" d="M12 6v12"/></svg></button>
+            <button id="ap-close" class="iconbtn" title="Close (or click an empty part of the map)" aria-label="Close">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          </span>
         </div>
         <div id="ap-code" class="fc-code"></div>
         <div id="ap-name" class="fc-note"></div>
@@ -180,7 +195,12 @@
     <section id="v-plan" class="view mapui hidden">
       <div class="card panel">
         <div class="panel-head">
-          <h2>Flight plan</h2>
+          <div class="panel-title">
+            <h2>Flight plan</h2>
+            <span id="plan-mini" class="mini-sum"></span>
+            <button class="iconbtn minbtn" type="button" title="Minimize" aria-label="Minimize" aria-expanded="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/><path class="plus" d="M12 6v12"/></svg></button>
+          </div>
           <div class="row wrap">
             <button id="sb-import" class="btn primary">Import from SimBrief</button>
             <button id="sb-new" class="btn" title="Open SimBrief's planner, pre-filled with where you are">New on SimBrief</button>
@@ -421,15 +441,19 @@
           </div>
         </section>
 
-        <section class="panel-card settings pc-only">
+        <section class="panel-card settings">
           <h2>SayIntentions.AI</h2>
           <p id="si-set-status" class="muted small"></p>
           <form id="si-key-form" class="row wrap" autocomplete="off">
-            <input id="si-key" type="password" placeholder="Developer key" style="flex: 1 1 260px" autocomplete="off">
-            <button class="btn" type="submit">Save key</button>
+            <input id="si-key" type="password" placeholder="Developer key" aria-label="Developer key" style="flex: 1 1 260px" autocomplete="off">
+            <input id="si-account" class="phone-only" type="password" placeholder="Account key" aria-label="Account key" style="flex: 1 1 260px" autocomplete="off">
+            <button class="btn" type="submit">Save</button>
             <button id="si-key-remove" class="btn hidden" type="button">Remove</button>
           </form>
-          <p class="muted small">Your flight's details (route, runways, gate, clearances) show up by themselves while a
+          <p class="muted small phone-only">For each airport's ATIS and frequencies. Both keys are in the SayIntentions pilot
+            portal: the account key on your account page, and a personal developer key on the <b>Developer Key</b> page. They stay
+            on this phone and are only sent to SayIntentions.</p>
+          <p class="muted small pc-only">Your flight's details (route, runways, gate, clearances) show up by themselves while a
             SayIntentions flight is running on this PC. The radio transcript, ATIS, frequencies and ACARS need a personal developer
             key: request one on the <b>Developer Key</b> page of the SayIntentions pilot portal and paste it here. It stays on this
             PC and is only sent to SayIntentions.</p>

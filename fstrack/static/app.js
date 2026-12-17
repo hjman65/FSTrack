@@ -353,7 +353,7 @@ function setView(v) {
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === tab));
   for (const id of VIEWS) $(`v-${id}`).classList.toggle("hidden", v !== id);
   if (v !== "map") closeTrafficCard();  // its card is on the live map
-  if (v !== "logflight") { logLayer.clearLayers(); selected = null; }
+  if (v !== "logflight") { logLayer.clearLayers(); selected = null; setMini($("detail"), false); }
   // The loaded plan's route shows everywhere except a logbook flight, which draws its own plan.
   if (v === "logflight") map.removeLayer(planLayer); else planLayer.addTo(map);
   // Nor the live flight's landing rate, which could be taken for that flight's.
@@ -366,6 +366,28 @@ function setView(v) {
   if (v === "atc" || v === "map") pollSI();
   if (v !== "logflight") localStorage.setItem(PAGE_KEY, v);
 }
+
+// The cards over the map can be minimized to one line. They stay that way until they're opened up
+// again (or closed), also when another aircraft or airport is picked meanwhile. Your own flight card
+// is always there, so it's remembered for the next time FSTrack starts too.
+const FC_MINI_KEY = "fstrack.cardMini";
+function setMini(card, on) {
+  card.classList.toggle("mini", on);
+  if (card.id === "flightcard") localStorage.setItem(FC_MINI_KEY, on ? "1" : "");
+  const b = card.querySelector(".minbtn");
+  if (!b) return;  // the logbook flight's panel, before one has been opened
+  b.title = on ? "Show" : "Minimize";
+  b.setAttribute("aria-label", b.title);
+  b.setAttribute("aria-expanded", String(!on));
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest(".minbtn");
+  if (b) { const card = b.closest(".card"); setMini(card, !card.classList.contains("mini")); return; }
+  // Minimized, the whole line opens it.
+  const line = e.target.closest(".mini .fc-top, .mini .panel-title");
+  if (line && !e.target.closest("button")) setMini(line.closest(".card"), false);
+});
+setMini($("flightcard"), localStorage.getItem(FC_MINI_KEY) === "1");
 
 // The flight card's tabs (flight details, instruments): the one last picked stays picked.
 const FC_TAB_KEY = "fstrack.cardTab";
@@ -445,6 +467,11 @@ function render(s) {
   $("f-land").innerHTML = left ? esc(fmtMins(Math.max(0, left - Date.now() / 1000) / 60)) : f.landing_vs_fpm != null
     ? `<span class="${lrClass(f.landing_vs_fpm)}">${lrText(f.landing_vs_fpm)}</span>${f.landing_g != null
       ? `<small class="${gClass(f.landing_g)}">${gText(f.landing_g)}</small>` : ""}` : "—";
+
+  const phase = PHASE_LABEL[f.phase] || f.phase, call = $("callsign").textContent, ends = [$("r-dep"), $("r-arr")].map((e) => e.textContent);
+  const mini = `<b>${esc(call || phase)}</b>${[ends[1] !== "····" ? ends.map(esc).join(" → ") : ends[0] !== "····" && `from ${esc(ends[0])}`,
+    left ? `${esc($("f-land").textContent)} left` : call && esc(phase)].filter(Boolean).join(" · ")}`;
+  if ($("fc-mini")._html !== mini) { $("fc-mini").innerHTML = mini; $("fc-mini")._html = mini; }
 
   // The sim went away or is in its menus (no position): whatever comes next may be a new flight.
   if (!s.connected || !t || (Math.abs(t.lat) < 0.01 && Math.abs(t.lon) < 0.01)) trailGap = true;
@@ -897,7 +924,12 @@ async function showFlight(id) {
   const start = flightStart(f), end = flightEnd(f);
   const d = $("detail");
   d.innerHTML = `
-    <button class="linkbtn back" id="close-detail" type="button">← ${{ hangar: "Hangar", dashboard: "Dashboard" }[flightFrom] || "Logbook"}</button>
+    <div class="panel-title">
+      <button class="linkbtn back" id="close-detail" type="button">← ${{ hangar: "Hangar", dashboard: "Dashboard" }[flightFrom] || "Logbook"}</button>
+      <span class="mini-sum"><b>${esc(f.dep_ident || "????")} → ${esc(f.arr_ident || "????")}</b>${start ? new Date(start * 1000).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" }) : ""}</span>
+      <button class="iconbtn minbtn" type="button" title="Minimize" aria-label="Minimize" aria-expanded="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/><path class="plus" d="M12 6v12"/></svg></button>
+    </div>
     <div class="d-head"><div>
       <h3>${esc(f.dep_ident || "????")} → ${esc(f.arr_ident || "????")}</h3>
       <div class="names">${esc(f.dep_name || "Unknown departure")} → ${esc(f.arr_name || "Unknown arrival")}</div>
@@ -963,12 +995,16 @@ async function showFlight(id) {
     }
   }
   if (pts.length) {
-    // Keep the line clear of the panel: beside it on a computer, above it on a phone.
-    const narrow = matchMedia("(max-width: 760px)").matches;
-    map.fitBounds(L.latLngBounds(pts), narrow
-      ? { paddingTopLeft: [24, 24], paddingBottomRight: [24, Math.min(d.offsetHeight, map.getSize().y * 0.6) + 24] }
-      : { paddingTopLeft: [navWidth() + 520, 48], paddingBottomRight: [90, 48] });
+    fitBeside(L.latLngBounds(pts), d.offsetHeight);
   }
+}
+// Zoom to something, keeping it clear of the open panel: beside it on a computer, above it on a
+// phone, where the panel takes up `panelHeight` at the bottom.
+function fitBeside(bounds, panelHeight) {
+  const narrow = matchMedia("(max-width: 760px)").matches;
+  map.fitBounds(bounds, narrow
+    ? { paddingTopLeft: [24, 24], paddingBottomRight: [24, Math.min(panelHeight, map.getSize().y * 0.6) + 24] }
+    : { paddingTopLeft: [navWidth() + 520, 48], paddingBottomRight: [90, 48] });
 }
 
 function profileSvg(track) {
@@ -2146,26 +2182,38 @@ document.querySelectorAll('input[name="logbook-keep"]').forEach((r) => r.addEven
 }));
 // Settings → SayIntentions.AI: whether one of its flights is running, and the developer key.
 async function loadSISettings() {
-  if (STANDALONE) return;
-  $("si-key-remove").classList.toggle("hidden", !settings.sayintentions_key_set);
+  $("si-key-remove").classList.toggle("hidden", !settings.sayintentions_key_set && !(STANDALONE && settings.sayintentions_account_set));
   $("si-key").placeholder = settings.sayintentions_key_set ? "Developer key saved (paste a new one to replace it)" : "Developer key";
+  $("si-account").placeholder = settings.sayintentions_account_set ? "Account key saved (paste a new one to replace it)" : "Account key";
+  if (STANDALONE) {  // no flight to show here, only airports
+    const missing = [!settings.sayintentions_key_set && "developer key", !settings.sayintentions_account_set && "account key"].filter(Boolean);
+    $("si-set-status").textContent = missing.length === 2 ? "" : missing.length ? `Still needed: your ${missing[0]}.` : "Both keys are saved. Tap an airport on the map for its ATIS and frequencies.";
+    return;
+  }
   let s = null;
   try { s = await (await fetch("api/sayintentions")).json(); } catch { /* offline */ }
   $("si-set-status").textContent = s?.running
     ? `SayIntentions flight running${s.flight?.callsign ? ` (${s.flight.callsign})` : ""}.${s.transcript ? s.comms_error ? ` ${s.comms_error}.` : " Transcript, ATIS and frequencies on." : ""}`
     : "No SayIntentions flight running on this PC right now.";
 }
-async function saveSIKey(value) {
+async function saveSIKeys(keys, saved) {
   const r = await fetch("api/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sayintentions_dev_key: value }) }).catch(() => null);
+    body: JSON.stringify(keys) }).catch(() => null);
   if (!r?.ok) { showToast("Couldn't save settings"); return; }
   settings = await r.json();
-  $("si-key").value = "";
-  showToast(value ? "Developer key saved" : "Developer key removed");
+  $("si-key").value = $("si-account").value = "";
+  showToast(saved);
   loadSISettings();
 }
-$("si-key-form").addEventListener("submit", (e) => { e.preventDefault(); if ($("si-key").value.trim()) saveSIKey($("si-key").value.trim()); });
-$("si-key-remove").addEventListener("click", () => saveSIKey(""));
+$("si-key-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const dev = $("si-key").value.trim(), account = STANDALONE ? $("si-account").value.trim() : "";
+  if (!dev && !account) return;
+  saveSIKeys({ ...(dev && { sayintentions_dev_key: dev }), ...(account && { sayintentions_account_key: account }) },
+    dev && account ? "Keys saved" : dev ? "Developer key saved" : "Account key saved");
+});
+$("si-key-remove").addEventListener("click", () => saveSIKeys(
+  { sayintentions_dev_key: "", ...(STANDALONE && { sayintentions_account_key: "" }) }, STANDALONE ? "Keys removed" : "Developer key removed"));
 
 // Settings → Discord: the flight on your Discord profile (applies as soon as it's switched).
 const DISCORD_STATUS = {
@@ -2303,21 +2351,12 @@ map.on("zoomend", () => map.getContainer().classList.toggle("hide-wpt", map.getZ
 map.getContainer().classList.add("hide-wpt");
 
 function drawRoute(fixes, layer, { labels }) {
-  if (!fixes || fixes.length < 2) return null;
+  if (!fixes || fixes.length < 2) return;
   // Make longitudes continuous from the origin, so a route over the date line (KSLC-RJTT) goes the
   // short way across the Pacific instead of back across the whole map. When it runs off the edge of
   // the world, draw a second copy shifted by 360 so the far end shows up at its real place too.
-  const pts = [];
-  fixes.forEach((f, i) => {
-    const prev = i ? pts[i - 1][1] : f.lon;
-    pts.push([f.lat, f.lon + 360 * Math.round((prev - f.lon) / 360)]);
-  });
-  const lons = pts.map((p) => p[1]);
-  const shifts = [0];
-  if (Math.max(...lons) > 180) shifts.push(-360);
-  if (Math.min(...lons) < -180) shifts.push(360);
-  for (const s of shifts) drawRouteCopy(fixes, pts.map(([lat, lon]) => [lat, lon + s]), layer, labels);
-  return L.latLngBounds(pts);
+  const pts = unwrapFrom(fixes.map((f) => [f.lat, f.lon]));
+  for (const s of worldShifts(pts)) drawRouteCopy(fixes, shiftPts(pts, s), layer, labels);
 }
 
 function drawRouteCopy(fixes, pts, layer, labels) {
@@ -2408,6 +2447,7 @@ function renderPlanView(fit) {
   const body = $("plan-body");
   const p = currentPlan;
   $("plan-clear").classList.toggle("hidden", !p);
+  $("plan-mini").innerHTML = p ? `<b>${esc(p.origin.icao)} → ${esc(p.destination.icao)}</b>` : "";
   if (!p) {
     body.innerHTML = `<div class="empty"><b>No flight plan loaded</b>
       <p>${settings.simbrief_user
@@ -2448,8 +2488,9 @@ function renderPlanView(fit) {
   airportCard("apt-dep", "Departure", p.origin);
   airportCard("apt-arr", "Arrival", p.destination);
   if (fit) {
-    const b = L.latLngBounds(p.fixes.map((f) => [f.lat, f.lon]));
-    if (b.isValid()) map.fitBounds(b, { paddingTopLeft: [navWidth() + 520, 48], paddingBottomRight: [90, 48] });
+    // The same continuous longitudes as the line, or a route over the date line shows the whole world.
+    const b = L.latLngBounds(unwrapFrom(p.fixes.map((f) => [f.lat, f.lon])));
+    if (b.isValid()) fitBeside(b, 0);  // on a phone the plan covers the map: ready for when it's closed
   }
 }
 
@@ -2730,7 +2771,7 @@ async function loadAirportVatsim(sel) {
   if (airportSel === sel) renderAirport();
 }
 async function loadAirportSI(sel) {
-  const d = STANDALONE ? { problem: "pc" } : await getJson(`api/sayintentions/airport/${encodeURIComponent(sel.code)}`);
+  const d = await getJson(`api/sayintentions/airport/${encodeURIComponent(sel.code)}`);
   sel.si = d || sel.si || { problem: "FSTrack didn't answer." };
   if (airportSel !== sel) return;
   renderAirport();
@@ -2740,6 +2781,7 @@ setInterval(() => { if (airportSel && !document.hidden && MAP_VIEWS.has(view)) l
 function closeAirport() {
   if (!airportSel) return;
   airportSel = null;
+  setMini($("airportcard"), false);
   $("airportcard").classList.add("hidden");
   codesBox.querySelector("button.on")?.classList.remove("on");
 }
@@ -2813,6 +2855,7 @@ function vatsimTab(code, d) {
 function renderAirport() {
   const { code, info, si: d } = airportSel;
   $("ap-code").textContent = code;
+  $("ap-mini").innerHTML = `<b>${esc(code)}</b>${esc(info?.name || "")}`;
   $("ap-name").textContent = info ? [info.name, info.municipality, info.country].filter(Boolean).join(" · ") : "";
   document.querySelectorAll(".ap-tabs .fc-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.ap === apTab);
@@ -2821,7 +2864,7 @@ function renderAirport() {
   const why = {
     key: `Add your SayIntentions developer key in <button class="linkbtn" data-goto="settings" type="button">Settings</button> to see this airport's frequencies and ATIS.`,
     flight: "Start a SayIntentions flight on this PC once, so FSTrack can look up airports with your account.",
-    pc: "Frequencies and ATIS come from SayIntentions on your PC. Connect to FSTrack there to see them.",
+    account: `Add your SayIntentions account key in <button class="linkbtn" data-goto="settings" type="button">Settings</button> to see this airport's frequencies and ATIS.`,
   };
   const problem = d?.problem ? `<p class="muted small">${why[d.problem] || esc(d.problem)}</p>` : "";
   let html;
@@ -3153,6 +3196,8 @@ function fillTrafficCard(a, sel) {
   const code = (id, ident) => { putText(id, ident || "····"); $(id).classList.toggle("unknown", !ident); };
   code("tc-dep", a.departure);
   code("tc-arr", a.arrival);
+  const mini = `<b>${esc($("tc-callsign").textContent)}</b>${a.departure || a.arrival ? `${esc(a.departure || "····")} → ${esc(a.arrival || "····")}` : esc(a.type || "")}`;
+  if ($("tc-mini")._html !== mini) { $("tc-mini").innerHTML = mini; $("tc-mini")._html = mini; }
   // Distances along the great circle from its departure and to its arrival airport.
   const flown = sel.dep ? distNm(sel.dep, a) : null, toGo = sel.arr ? distNm(a, sel.arr) : null;
   const gs = a.on_ground ? 0 : a.ground_speed_kt || 0;
@@ -3259,6 +3304,7 @@ map.on("click", (e) => {
   drawSelectedRoute(h.a);
 });
 function closeTrafficCard() {
+  setMini($("trafficcard"), false);
   $("tc-plan").classList.add("hidden");
   if (!trafficSel) return;
   trafficSel = null;

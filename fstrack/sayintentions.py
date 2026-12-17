@@ -10,6 +10,9 @@ The radio transcript (what you said and what ATC said back) comes from SayIntent
 the "Developer Key" page of the SayIntentions pilot portal, works with your own account: paste it in
 Settings. Your account key is read from the flight file and only ever sent to SayIntentions.
 
+On the phone without a PC there's no flight file. There both keys are typed in Settings, and only an
+airport's ATIS and frequencies are looked up, which needs no flight.
+
 Nothing here leaves this PC except those calls to SayIntentions: the flight file also holds your
 email and account key, and neither is passed on to the page.
 """
@@ -67,8 +70,9 @@ def _clean(v):
 
 class SayIntentions:
     def __init__(self, dev_key=lambda: "", get_json=_get_json, read_file=None, clock=time.time,
-                 position=lambda: None, airport=lambda code: None):
+                 position=lambda: None, airport=lambda code: None, account_key=None):
         self._dev_key = dev_key  # returns the developer key from Settings ("" for none)
+        self._account_key = account_key  # returns the account key from Settings, where there's no flight file
         self._get = get_json
         self._read_file = read_file or self._read_flight_file
         self._clock = clock
@@ -204,7 +208,8 @@ class SayIntentions:
 
     def airport(self, code: str) -> dict:
         """One airport's ATIS and frequencies, any airport in the world (clicked on the map).
-        `problem` says why there's nothing: "key" (no developer key), "flight" (your account isn't
+        `problem` says why there's nothing: "key" (no developer key), "account" (no account key, where
+        it's typed in), "flight" (your account isn't
         known until a SayIntentions flight has run), or a message. `more` says to ask again in a
         moment, for which runway or altitudes each frequency is for."""
         code = str(code or "").strip().upper()
@@ -215,9 +220,12 @@ class SayIntentions:
             now = self._clock()
             if not self._dev_key():
                 return {**empty, "problem": "key"}
-            if now - self._flight_at >= FLIGHT_EVERY_S:
-                self._flight_at = now
-                self._load_flight()
+            if self._account_key is not None:
+                self._last_key = self._account_key()
+                if not self._last_key:
+                    return {**empty, "problem": "account"}
+            else:
+                self._refresh_flight(now)
             if not self._last_key:
                 return {**empty, "problem": "flight"}
             at, known = self._looked_up.get(code, (float("-inf"), None))
@@ -229,7 +237,8 @@ class SayIntentions:
             try:
                 d = self._sapi("getWX", icao=code, with_comms=1)
             except urllib.error.HTTPError as exc:
-                return {**empty, "problem": "SayIntentions refused the developer key: check it in Settings."
+                keys = "the developer key: check it" if self._account_key is None else "your keys: check them"
+                return {**empty, "problem": f"SayIntentions refused {keys} in Settings."
                         if exc.code in (401, 403) else f"SayIntentions answered with an error ({exc.code})."}
             except Exception:  # noqa: BLE001 - offline, or SayIntentions is down
                 return {**empty, "problem": "SayIntentions didn't answer. Try again in a moment."}

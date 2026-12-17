@@ -19,6 +19,8 @@ your aircraft, its trail and live instruments. It also records each flight in yo
 - **Live map** with dark, street and satellite layers, a follow-aircraft mode and an instrument strip
   (ALT, AGL, IAS, GS, V/S, HDG). On the map the menu is a strip of icons; the handle
   beside it opens it to show the names, and moves what's on the map over.
+- **Minimize what's in the way.** Every card and panel over the map (your flight, the flight plan, a logbook
+  flight, the aircraft or airport you clicked) shrinks to one line with the **–** button, and opens again with **+**.
 - **Automatic logbook.** FSTrack detects block off, takeoff, touchdown and block on without any button
   presses:
   - Departure and arrival airports come from the nearest airport in the public-domain
@@ -89,7 +91,9 @@ with one once you zoom in over its area. Click a code for a card with four tabs:
 - **VATSIM ATIS**: the text of the ATIS online on VATSIM, if there is one.
 
 The SayIntentions tabs need your developer key in Settings, and a SayIntentions flight run on the PC since
-FSTrack started. Without them the card shows the airport's published frequencies instead, and says so.
+FSTrack started. On the phone without a PC they need no flight, only two keys in its Settings: your developer key
+and your account key, both from the SayIntentions pilot portal. Without them the card shows the airport's
+published frequencies instead, and says so.
 
 **Traffic**
 
@@ -136,8 +140,11 @@ part before that, from its departure airport curving into the real path. A VATSI
 route** is drawn as a thin grey line through its waypoints (named once you zoom in), and the route
 text is on the card (click it to see all of it). Waypoints and airways come from X-Plane's navigation
 data when X-Plane 11 or 12 is installed on the PC (its Custom Data folder first, where navigation
-data updates go); otherwise from the public-domain OurAirports VORs and NDBs, plus coordinates in
-the route itself (oceanic tracks such as 31N030W). Anything that can't be placed is skipped and the
+data updates go). Otherwise, and on the phone without a PC, they come from the FAA's public
+[NASR data](https://www.faa.gov/air_traffic/flight_info/aeronav/aero_data/NASR_Subscription/) for the US (about
+3 MB, updated every 28 days) and the public-domain OurAirports VORs and NDBs elsewhere, so routes
+outside the US show fewer of their waypoints. Coordinates in the route itself (oceanic tracks such as
+31N030W) always work. Anything that can't be placed is skipped and the
 line runs straight past it. Without a route that could be placed, a dashed grey line leads on to its
 arrival airport, until it has landed there. Click anywhere else on the map and the card and lines go
 away. Departure and arrival come from the pilot's VATSIM flight plan, or for MSFS's own AI traffic,
@@ -290,7 +297,8 @@ From then on the app opens straight to the map, keeps the screen on, and finds t
 address changes. To remove a phone, use **Remove** next to it in FSTrack's Settings.
 
 **Without a PC:** tap **Use without a PC** on the first screen (or in the app's Settings). You get the
-same map with weather, VATSIM, airport diagrams and your SimBrief plan, worked out on the phone. There's
+same map with weather, VATSIM, airport diagrams, SayIntentions' ATIS and frequencies (with your keys) and
+your SimBrief plan, worked out on the phone. There's
 no live flight or logbook, since those come from the sim on your PC. The first time, the app
 downloads OurAirports' airport data (about 15 MB) for runways and diagrams.
 

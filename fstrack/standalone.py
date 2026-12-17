@@ -20,6 +20,8 @@ from pathlib import Path
 from . import __version__, simbrief
 from .airports import AirportDB
 from .diagrams import DiagramError, DiagramStore
+from .navdata import NavData, pilot_route
+from .sayintentions import SayIntentions
 from .taxi import TaxiRoutes
 from .plan import PlanManager, Settings, public_settings
 from .vatsim import Vatsim, VatsimError
@@ -58,7 +60,8 @@ class StandaloneApi:
     def __init__(self, data_dir: str | Path, *, airports: AirportDB | None = None, weather: Weather | None = None,
                  vatsim: Vatsim | None = None, vatsim_atc: VatsimATC | None = None,
                  diagrams: DiagramStore | None = None, plans: PlanManager | None = None,
-                 settings: Settings | None = None):
+                 settings: Settings | None = None, navdata: NavData | None = None,
+                 sayintentions: SayIntentions | None = None):
         data_dir = Path(data_dir)
         data_dir.mkdir(parents=True, exist_ok=True)
         if airports is None:
@@ -72,11 +75,17 @@ class StandaloneApi:
         self.vatsim_atc = vatsim_atc or VatsimATC(self.vatsim, AirspaceData(data_dir / "vatsim"))
         self.diagrams = diagrams or DiagramStore(data_dir / "diagrams", airports)
         self.taxi = TaxiRoutes(airports, self.diagrams)
+        self.navdata = navdata or NavData(airports.dir, nav_dirs=[])  # no X-Plane on a phone
+        self.sayintentions = sayintentions or SayIntentions(
+            dev_key=lambda: self.settings.get().get("sayintentions_dev_key", ""),
+            account_key=lambda: self.settings.get().get("sayintentions_account_key", ""), airport=self._airport_pos)
         r = re.compile
         self.routes = [
             ("GET", r(r"/api/status"), self.status),
             ("GET", r(r"/api/settings"), lambda q, b: public_settings(self.settings.get())),
             ("PUT", r(r"/api/settings"), lambda q, b: public_settings(self.settings.update(b or {}))),
+            ("GET", r(r"/api/sayintentions/airport/(?P<code>[^/]+)"),
+             lambda q, b, code: self.sayintentions.airport(urllib.parse.unquote(code))),
             ("POST", r(r"/api/simbrief/import"), self.simbrief_import),
             ("GET", r(r"/api/plan"), self.plan),
             ("DELETE", r(r"/api/plan"), self.clear_plan),
@@ -90,9 +99,10 @@ class StandaloneApi:
             ("GET", r(r"/api/wx/radar"), lambda q, b: self._wx(self.weather.radar, q.get("have") or "")),
             ("GET", r(r"/api/wx/metars"), lambda q, b: self._wx(self.weather.metars, *_box(q))),
             ("GET", r(r"/api/wx/sigmets"), lambda q, b: self._wx(self.weather.sigmets)),
-            ("GET", r(r"/api/vatsim"), lambda q, b: self._vatsim(self.vatsim.pilots_in, *_box(q), q.get("since"))),
+            ("GET", r(r"/api/vatsim"), self.vatsim_pilots),
             ("GET", r(r"/api/vatsim/atc"), lambda q, b: self._vatsim(self.vatsim_atc.current)),
             ("GET", r(r"/api/vatsim/airport/(?P<code>[^/]+)"), self.vatsim_airport),
+            ("GET", r(r"/api/vatsim/route/(?P<callsign>[^/]+)"), self.vatsim_route),
             # No sim here, so only VATSIM pilots have trails.
             ("GET", r(r"/api/trail/(?P<aircraft_id>[^/]+)"),
              lambda q, b, aircraft_id: {"points": self.taxi.apply(self.vatsim.full_trail(aircraft_id))}),
@@ -153,6 +163,10 @@ class StandaloneApi:
         self.plans.clear()
         return {"cleared": True}
 
+    def _airport_pos(self, code: str) -> tuple[float, float] | None:
+        a = self.airports.get(code)
+        return (a.lat, a.lon) if a else None
+
     def airport(self, q, b, code: str) -> dict:
         a = self.airports.get(urllib.parse.unquote(code))
         if a is None:
@@ -178,6 +192,16 @@ class StandaloneApi:
     def vatsim_airport(self, q, b, code: str) -> dict:
         a = self.airports.get(urllib.parse.unquote(code))
         return self._vatsim(self.vatsim_atc.airport, urllib.parse.unquote(code), (a.lat, a.lon) if a else None)
+
+    def vatsim_pilots(self, q, b) -> dict:
+        self.navdata.load_async()  # ready for when one is clicked
+        return self._vatsim(self.vatsim.pilots_in, *_box(q), q.get("since"))
+
+    def vatsim_route(self, q, b, callsign: str) -> dict:
+        out = self._vatsim(pilot_route, urllib.parse.unquote(callsign), self.vatsim, self.airports, self.navdata)
+        if out is None:
+            raise ApiError(404, "no flight plan")
+        return out
 
     @staticmethod
     def _vatsim(fn, *args):

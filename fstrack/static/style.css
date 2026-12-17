@@ -574,11 +574,27 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 .panel { top: 16px; left: calc(var(--nav-w) + 36px); transition: left .22s ease; bottom: 16px; width: 440px; display: flex; flex-direction: column; padding: 18px 20px; }
 .panel h2 { font-size: 20px; }
 .panel-head { display: flex; flex-direction: column; gap: 12px; }
+.panel-title { display: flex; align-items: center; gap: 12px; }
+.panel-title .minbtn { margin: -6px -8px -6px auto; }
+/* The cards over the map shrink to one line saying what they are. */
+.fc-acts { display: flex; margin-right: -8px; }
+.minbtn .plus, .mini-sum { display: none; }
+.mini .minbtn .plus { display: inline; }
+.mini .mini-sum { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; color: var(--text-2); }
+.mini-sum b { margin-right: 8px; font: 600 14px var(--mono); color: var(--text); }
+#trafficcard .mini-sum b { color: var(--warn-text); }
+.mini .fc-top, .mini .panel-title { cursor: pointer; flex-wrap: nowrap; }
+.mini .fc-top .phase { display: none; }
+.card.fc.mini > :not(.fc-top), .mini .fc-tabs, .panel.mini .row, .panel.mini .scroll, .detail.mini > :not(.panel-title) { display: none !important; }
+#flightcard.mini, #trafficcard.mini, #airportcard.mini { flex: none; min-height: 0; padding-top: 6px; padding-bottom: 6px; }
+.panel.mini { bottom: auto; padding-top: 12px; padding-bottom: 12px; }
 .panel-head .btn { padding: 0 12px; }
 .scroll { overflow-y: auto; flex: 1; margin: 12px -20px 0; padding: 0 20px; }
 .detail { overflow-y: auto; bottom: auto; max-height: calc(100% - 32px); }
 .detail .d-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-.detail .back { align-self: flex-start; margin: -4px 0 10px; padding: 4px 0; }
+.detail .back { padding: 4px 0; white-space: nowrap; }
+.detail .panel-title { margin: -4px 0 10px; }
+.detail.mini .panel-title { margin: 0; }
 .detail h3 { font: 600 24px var(--display); }
 .detail .names { color: var(--text-2); font-size: 13px; margin: 4px 0 2px; }
 .detail dl { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0; }
@@ -899,7 +915,7 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
 }
 
 /* Android app without a PC: no sim, no live flight, no logbook (those are on the PC). */
-.standalone .pc-only, .standalone .sim-only { display: none !important; }
+.standalone .pc-only, .standalone .sim-only, html:not(.standalone) .phone-only { display: none !important; }
 .standalone #conn, .standalone #flightcard, .standalone #follow, .standalone #mapchip,
 .standalone .tab[data-view="logbook"], .standalone .tab[data-view="hangar"], .standalone .tab[data-view="dashboard"], .standalone .tab[data-view="live"] { display: none !important; }
 
@@ -966,10 +982,12 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
   .leaflet-control-attribution { font-size: 9px; max-width: 70%; }
   .pair-code { font-size: 26px; letter-spacing: 3px; }
   body[data-view="plan"] .mapbar, body[data-view="logflight"] .mapbar,
-  body[data-view="plan"] .leaflet-bottom, body[data-view="logflight"] .leaflet-bottom { display: none; }
+  body[data-view="plan"]:not(:has(#v-plan .mini)) .leaflet-bottom, body[data-view="logflight"]:not(:has(#detail.mini)) .leaflet-bottom { display: none; }
+  /* An airport's card goes under the minimized panel. */
+  body[data-view="plan"] .livecards.side, body:has(#detail.mini) .livecards.side { top: 80px; right: 8px; max-height: calc(100% - 88px); }
 }
 @media (max-width: 420px) {
   .livecards, .livecards.side { right: 8px; top: 56px; max-height: calc(100% - 64px); }
   /* The airport card is as wide as the screen: the map buttons would cover its frequencies. */
-  body:has(#airportcard:not(.hidden)) #map .leaflet-bottom.leaflet-right :is(.leaflet-control-zoom, .mapbtn) { display: none !important; }
+  body:has(#airportcard:not(.hidden, .mini)) #map .leaflet-bottom.leaflet-right :is(.leaflet-control-zoom, .mapbtn) { display: none !important; }
 }
