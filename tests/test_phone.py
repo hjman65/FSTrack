@@ -1,4 +1,5 @@
 import json
+import random
 import socket
 import urllib.error
 import urllib.request
@@ -118,13 +119,13 @@ def test_admin_api_only_from_this_pc(tmp_path):
 
 
 def free_port():
-    """A port free for both TCP and UDP (Windows reserves some ports for one or the other)."""
+    """A port free for both TCP and UDP. Windows reserves whole blocks of ports for one or the other, and hands
+    out free ones in order, so they're tried at random."""
     for _ in range(50):
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        port = random.randrange(20000, 60000)
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+            with socket.socket() as s, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+                s.bind(("127.0.0.1", port))
                 u.bind(("127.0.0.1", port))
         except OSError:
             continue
