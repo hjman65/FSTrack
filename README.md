@@ -92,7 +92,7 @@ to switch maps and overlays on and off. FSTrack remembers your choices.
 | Dark      | OpenStreetMap, with colours inverted                                  |
 | Streets   | OpenStreetMap                                                         |
 | Terrain   | OpenTopoMap                                                           |
-| Satellite | Esri World Imagery, with Esri's borders and place names               |
+| Satellite | Esri World Imagery, with borders and place names from OpenFreeMap     |
 
 **Airports.** Major airports are marked with their ICAO code from a region's size on, and every other airport
 with one once you zoom in over its area. Click a code for a card with four tabs:

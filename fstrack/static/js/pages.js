@@ -81,7 +81,7 @@ function routeMapBase(el) {
   if (el._baseName !== name) {
     if (el._base) el._mini.removeLayer(el._base);
     el._borders?.remove();
-    el._borders = name === "Satellite" ? satelliteBorders().addTo(el._mini) : null;
+    el._borders = name === "Satellite" ? satelliteLabels().addTo(el._mini) : null;
     const src = baseLayers[name];
     el._base = (name === "Dark" ? darkMap : L.tileLayer)(src._url, { ...src.options }).addTo(el._mini);
     el._baseName = name;

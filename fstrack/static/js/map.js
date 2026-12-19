@@ -146,12 +146,96 @@ const baseLayers = {
     maxZoom: 19, attribution: "Tiles &copy; Esri",
   }),
 };
-// The satellite pictures come with country and state borders and place names drawn over them.
-const satelliteBorders = () => L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", {
-  maxZoom: 19, zIndex: 2, className: "sat-borders",
+// The satellite pictures get country and state borders and place names drawn over them, from
+// OpenFreeMap's vector tiles (free, no key). Drawn in the browser by MapLibre GL, so the text is
+// sharp and in a modern font; Esri's ready-made label pictures look dated. MapLibre is 1 MB, so
+// it's only loaded once Satellite is picked. Without WebGL, Esri's labels are used instead.
+const SAT_NAME = ["coalesce", ["get", "name:en"], ["get", "name_en"], ["get", "name"]];
+const SAT_HALO = { "text-halo-color": "rgba(0,0,0,0.75)", "text-halo-width": 1.3, "text-halo-blur": 0.6 };
+const satPlace = (id, filter, { font = "Noto Sans Regular", size, color = "#fff", upper = false, spacing = 0,
+  minzoom = 0, maxzoom = 24, sortKey }) => ({
+  id, type: "symbol", source: "omt", "source-layer": "place", minzoom, maxzoom, filter,
+  layout: {
+    "text-field": SAT_NAME, "text-font": typeof font === "string" ? [font] : font, "text-size": size,
+    "text-max-width": 8, "text-transform": upper ? "uppercase" : "none", "text-letter-spacing": spacing,
+    ...(sortKey ? { "symbol-sort-key": sortKey } : {}),
+  },
+  paint: { "text-color": color, ...SAT_HALO },
 });
-const mapBorders = satelliteBorders();
-baseLayers.Satellite.on("add", () => mapBorders.addTo(map)).on("remove", () => mapBorders.remove());
+// Later layers win when labels collide: countries, then cities, then states, then towns.
+const SAT_LABEL_STYLE = {
+  version: 8,
+  glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+  sources: { omt: { type: "vector", url: "https://tiles.openfreemap.org/planet" } },
+  layers: [
+    { id: "states", type: "line", source: "omt", "source-layer": "boundary", minzoom: 3,
+      filter: ["all", ["==", ["get", "admin_level"], 4], ["!=", ["get", "maritime"], 1]],
+      paint: { "line-color": "rgba(255,255,255,0.35)", "line-width": 0.8, "line-dasharray": [3, 2] } },
+    { id: "countries", type: "line", source: "omt", "source-layer": "boundary",
+      filter: ["all", ["==", ["get", "admin_level"], 2], ["!=", ["get", "maritime"], 1]],
+      layout: { "line-join": "round" },
+      paint: { "line-color": "rgba(255,255,255,0.6)", "line-width": ["interpolate", ["linear"], ["zoom"], 2, 0.6, 8, 1.4] } },
+    ...["Point", "LineString"].map((geom) => ({
+      id: `water-${geom}`, type: "symbol", source: "omt", "source-layer": "water_name",
+      filter: ["==", ["geometry-type"], geom],
+      layout: {
+        "text-field": SAT_NAME, "text-font": ["Noto Sans Italic"], "text-max-width": 6, "text-letter-spacing": 0.12,
+        "text-size": ["interpolate", ["linear"], ["zoom"], 1, 11, 8, 15],
+        "symbol-placement": geom === "Point" ? "point" : "line",
+      },
+      paint: { "text-color": "#a8d8f8", "text-halo-color": "rgba(0,20,40,0.6)", "text-halo-width": 1.2, "text-halo-blur": 0.6 },
+    })),
+    satPlace("towns", ["in", ["get", "class"], ["literal", ["town", "village"]]], { minzoom: 8,
+      size: ["interpolate", ["linear"], ["zoom"], 8, 11, 12, 14], color: "rgba(255,255,255,0.9)" }),
+    satPlace("state-names", ["==", ["get", "class"], "state"], { minzoom: 5, maxzoom: 8, upper: true, spacing: 0.15,
+      size: ["interpolate", ["linear"], ["zoom"], 5, 9, 8, 11], color: "rgba(255,255,255,0.6)" }),
+    satPlace("cities", ["==", ["get", "class"], "city"], { minzoom: 3, sortKey: ["get", "rank"],
+      font: ["case", ["==", ["get", "capital"], 2], ["literal", ["Noto Sans Bold"]], ["literal", ["Noto Sans Regular"]]],
+      size: ["interpolate", ["linear"], ["zoom"], 3, 11, 7, 14, 11, 18] }),
+    satPlace("country-names", ["==", ["get", "class"], "country"], { maxzoom: 8, upper: true, spacing: 0.12,
+      font: "Noto Sans Bold", sortKey: ["get", "rank"], size: ["interpolate", ["linear"], ["zoom"], 2, 10, 6, 15] }),
+  ],
+};
+// One credit in Leaflet's line, instead of MapLibre's own wording for each tile source.
+const SAT_LABEL_ATTR = 'Labels: <a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+const hasWebGL = (() => {
+  try { return !!document.createElement("canvas").getContext("webgl2"); } catch { return false; }
+})();
+let maplibreLoad = null;
+function loadMaplibre() {
+  const script = (src) => new Promise((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = src; s.onload = ok; s.onerror = fail;
+    document.head.appendChild(s);
+  });
+  if (!maplibreLoad) {
+    const css = document.createElement("link");
+    css.rel = "stylesheet"; css.href = "static/vendor/maplibre/maplibre-gl.css";
+    document.head.appendChild(css);
+    maplibreLoad = script("static/vendor/maplibre/maplibre-gl.js")
+      .then(() => script("static/vendor/maplibre/leaflet-maplibre-gl.js"));
+  }
+  return maplibreLoad;
+}
+const esriLabels = () => L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 19, pane: "satLabels",
+});
+// Above the base map, below everything drawn on it.
+const SatelliteLabels = L.Layer.extend({
+  onAdd(m) {
+    if (!m.getPane("satLabels")) m.createPane("satLabels").style.zIndex = 250;
+    const use = (layer) => { if (this._map === m) { this._inner = layer.addTo(m); } };
+    if (!hasWebGL) return use(esriLabels());
+    loadMaplibre().then(
+      () => use(L.maplibreGL({ style: SAT_LABEL_STYLE, pane: "satLabels", interactive: false,
+        attributionControl: { customAttribution: SAT_LABEL_ATTR } })),
+      () => { maplibreLoad = null; use(esriLabels()); });
+  },
+  onRemove() { this._inner?.remove(); this._inner = null; },
+});
+const satelliteLabels = () => new SatelliteLabels();
+const mapLabels = satelliteLabels();
+baseLayers.Satellite.on("add", () => mapLabels.addTo(map)).on("remove", () => mapLabels.remove());
 const savedBase = localStorage.getItem("fstrack.base");
 (baseLayers[savedBase] || baseLayers.Dark).addTo(map);
 // Leaflet's layers control, always open, lives in the popover under the Layers button.
