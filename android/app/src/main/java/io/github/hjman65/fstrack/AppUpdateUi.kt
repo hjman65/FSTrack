@@ -2,7 +2,6 @@ package io.github.hjman65.fstrack
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
@@ -20,7 +19,7 @@ import kotlin.concurrent.thread
  * and the result.
  */
 class AppUpdateUi(private val activity: Activity) {
-    private val prefs = activity.getSharedPreferences("fstrack", Context.MODE_PRIVATE)
+    private val prefs = Store.prefs(activity)
     private val current: String = try {
         activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: "0"
     } catch (_: Exception) {

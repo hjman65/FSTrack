@@ -56,6 +56,15 @@ addEventListener("resize", () => {  // the browser's zoom was changed
 
 // No fade: new tiles would come up out of the dark.
 const map = L.map("map", { zoomControl: false, worldCopyJump: true, fadeAnimation: false }).setView([30, -40], 3);
+// Leaflet moves the map to the new zoom as soon as a zoom starts (wheel, buttons, pinch), then animates the
+// picture there. Anything redrawn meanwhile is placed for the new zoom inside layers still scaled for the old
+// one, and sits out of place until the zoom ends. So the aircraft, their lines and traffic hold still while
+// it runs, and are drawn again as it ends (Leaflet redraws its layers then anyway).
+let mapZooming = false;
+map.on("zoomstart", () => { mapZooming = true; });
+map.on("zoomend", () => { mapZooming = false; });
+// Resolves at once, or when the zoom under way ends: for drawing that comes back from waiting on something.
+const zoomSettled = () => (mapZooming ? new Promise((done) => map.once("zoomend", done)) : Promise.resolve());
 // Without a sim there's no aircraft to centre on: open where the map was left.
 const VIEW_KEY = "fstrack.view";
 if (STANDALONE) {

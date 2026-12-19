@@ -110,8 +110,8 @@ function drawAirportCodes() {
 onMapMoved(drawAirportCodes, 150);
 codesBox.addEventListener("click", (e) => {
   const b = e.target.closest("button[data-code]");
-  // An aircraft over the code goes first, and a drag that happens to end on a code isn't a click.
-  if (!b || map.dragging.moved() || (view === "map" && trafficCanvas.nearest(map.mouseEventToLayerPoint(e)))) return;
+  // A drag that happens to end on a code isn't a click. (An aircraft over it is picked before this: see traffic.js.)
+  if (!b || map.dragging.moved()) return;
   e.stopPropagation();
   openAirport(b.dataset.code);
 });

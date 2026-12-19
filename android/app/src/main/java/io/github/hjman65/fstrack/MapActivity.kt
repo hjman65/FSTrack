@@ -1,10 +1,12 @@
 package io.github.hjman65.fstrack
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -12,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -50,6 +53,7 @@ class MapActivity : Activity() {
     private var reconnecting = false
     private val retry = Runnable { reconnect() }
     private val updates by lazy { AppUpdateUi(this) }
+    private var openView: String? = null  // a page to show, from a notification (a clearance: "atc")
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,6 +64,7 @@ class MapActivity : Activity() {
             local = LocalServer(applicationContext).also { it.warmUp() }
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        openView = intent.getStringExtra(EXTRA_VIEW)
 
         web = WebView(this).apply {
             setBackgroundColor(ConnectActivity.BG)
@@ -85,6 +90,42 @@ class MapActivity : Activity() {
         setContentView(root)
         load()
         updates.autoCheck()
+        if (pc != null) askForNotifications(firstTime = true)
+    }
+
+    /** Android 13+ asks before an app may notify. Once on its own when first paired, then from Settings. */
+    private fun askForNotifications(firstTime: Boolean) {
+        if (FlightWatch.notificationsAllowed(this)) return
+        val asked = NotifySettings.asked(this)
+        if (firstTime && asked) return
+        val canAsk = Build.VERSION.SDK_INT >= 33 && checkSelfPermission(PERMISSION) != PackageManager.PERMISSION_GRANTED &&
+            (!asked || shouldShowRequestPermissionRationale(PERMISSION))
+        if (!canAsk) {
+            // Turned off in Android's settings, or said no for good: only those settings can change it now.
+            if (!firstTime) openNotificationSettings()
+            return
+        }
+        NotifySettings.markAsked(this)
+        requestPermissions(arrayOf(PERMISSION), REQUEST_NOTIFY)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_NOTIFY) return
+        FlightWatch.update(this)
+        notifyPage()
+    }
+
+    private fun openNotificationSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        } catch (_: ActivityNotFoundException) {
+        }
+    }
+
+    /** Settings shows whether notifications are allowed: tell it when that may have changed. */
+    private fun notifyPage() {
+        if (::web.isInitialized) web.evaluateJavascript("window.onAndroidNotify && window.onAndroidNotify()", null)
     }
 
     private fun appVersion(): String = try {
@@ -188,8 +229,24 @@ class MapActivity : Activity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openView = intent.getStringExtra(EXTRA_VIEW)
+        showOpenView()
+    }
+
+    /** The page's own setView, once it has loaded; only names it knows. */
+    private fun showOpenView() {
+        val v = openView ?: return
+        if (!::web.isInitialized || v !in listOf("atc", "live", "map")) return
+        web.evaluateJavascript("typeof setView === 'function' ? (setView('$v'), true) : false") { ok ->
+            if (ok == "true") openView = null
+        }
+    }
+
     private fun backToConnect(message: String?) {
         Store.clear(this)
+        FlightWatch.update(this)
         startActivity(Intent(this, ConnectActivity::class.java)
             .putExtra(ConnectActivity.EXTRA_CHOOSE, true)
             .putExtra(ConnectActivity.EXTRA_MESSAGE, message))
@@ -203,6 +260,7 @@ class MapActivity : Activity() {
     /** Forget the PC and open the map on its own. */
     private fun useWithoutPc() {
         Store.clear(this)
+        FlightWatch.update(this)
         Store.setStandalone(this, true)
         startActivity(Intent(this, MapActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         finish()
@@ -211,6 +269,9 @@ class MapActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::web.isInitialized) {
+            FlightWatch.appVisible = true
+            if (pc != null) FlightWatch.update(this)
+            notifyPage()  // back from Android's notification settings, perhaps
             updates.onResume()
             web.onResume()
             // Back from the background: the PC may have gone, or moved. The page reconnects
@@ -220,6 +281,7 @@ class MapActivity : Activity() {
     }
 
     override fun onPause() {
+        FlightWatch.appVisible = false
         if (::web.isInitialized) web.onPause()
         main.removeCallbacks(retry)
         super.onPause()
@@ -279,6 +341,25 @@ class MapActivity : Activity() {
         @JavascriptInterface
         fun pcName(): String = pc?.name ?: ""
 
+        /** Which flight notifications are on, and whether Android lets the app show them. */
+        @JavascriptInterface
+        fun notifySettings(): String =
+            NotifySettings.load(this@MapActivity).toJson().put("allowed", FlightWatch.notificationsAllowed(this@MapActivity)).toString()
+
+        @JavascriptInterface
+        fun setNotify(key: String, on: Boolean) {
+            runOnUiThread {
+                NotifySettings.set(this@MapActivity, key, on)
+                if (on && !FlightWatch.notificationsAllowed(this@MapActivity)) askForNotifications(firstTime = false)
+                FlightWatch.update(this@MapActivity)
+            }
+        }
+
+        @JavascriptInterface
+        fun allowNotifications() {
+            runOnUiThread { askForNotifications(firstTime = false) }
+        }
+
         @JavascriptInterface
         fun connectToPc() {
             runOnUiThread { this@MapActivity.connectToPc() }
@@ -320,6 +401,10 @@ class MapActivity : Activity() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
             local?.serve(request)
 
+        override fun onPageFinished(view: WebView, url: String) {
+            showOpenView()
+        }
+
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (request.isForMainFrame && pc != null) reconnect()
         }
@@ -334,6 +419,9 @@ class MapActivity : Activity() {
     }
 
     companion object {
+        const val EXTRA_VIEW = "view"
         private const val UNPAIRED = "unpaired"
+        private const val PERMISSION = Manifest.permission.POST_NOTIFICATIONS
+        private const val REQUEST_NOTIFY = 7
     }
 }

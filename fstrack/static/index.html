@@ -322,6 +322,21 @@
           </section>
           <section aria-label="Clearance" class="panel-card grow1">
             <h2>Clearance</h2>
+            <div id="dl" class="dl">
+              <h3 class="si-h">Datalink clearance (PDC)</h3>
+              <div id="dl-msgs"></div>
+              <p id="dl-status" class="muted small" role="status"></p>
+              <button id="dl-again" class="linkbtn hidden" type="button">New request</button>
+              <form id="dl-form" class="dl-form" autocomplete="off">
+                <label>Callsign<input id="dl-callsign" type="text" maxlength="8" required></label>
+                <label>Type<input id="dl-type" type="text" maxlength="4" required></label>
+                <label>Stand<input id="dl-stand" type="text" maxlength="8"></label>
+                <label>From<input id="dl-origin" type="text" maxlength="4" required></label>
+                <label>To<input id="dl-dest" type="text" maxlength="4" required></label>
+                <label>ATIS<input id="dl-atis" type="text" maxlength="1"></label>
+                <button class="btn primary" type="submit">Request clearance</button>
+              </form>
+            </div>
             <div id="si-clear" class="kvlist plain"></div>
             <div id="si-freqs"></div>
             <div id="si-atis"></div>
@@ -500,6 +515,18 @@
           <div id="app-update-row" class="row between hidden" style="margin-top: 12px">
             <span>App <span id="app-version" class="mono"></span></span>
             <button id="app-update" class="btn" type="button">Check for app updates</button></div>
+          <div id="app-notify" class="app-notify hidden">
+            <b>Notifications</b>
+            <p class="muted small">From FSTrack on your PC while the phone is on the same Wi&#8209;Fi, even with the app closed.</p>
+            <div id="app-notify-off" class="row between wrap hidden">
+              <span class="err">Notifications are off for FSTrack on this phone.</span>
+              <button id="app-notify-allow" class="btn" type="button">Allow</button></div>
+            <label class="toggle"><input type="checkbox" data-notify="ongoing"> Flight in progress: time left and a progress bar</label>
+            <label class="toggle"><input type="checkbox" data-notify="takeoff"> Takeoff</label>
+            <label class="toggle"><input type="checkbox" data-notify="landing"> Landing</label>
+            <label class="toggle"><input type="checkbox" data-notify="tod"> 30 minutes before top of descent (needs a SimBrief plan)</label>
+            <label class="toggle"><input type="checkbox" data-notify="datalink"> Your datalink clearance from SayIntentions, to read and answer WILCO</label>
+          </div>
         </section>
 
         <section id="phone-section" class="panel-card settings hidden">

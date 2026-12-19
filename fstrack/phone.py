@@ -30,6 +30,7 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 
 from . import __version__
+from .route import MIN_GS_FOR_ETA
 
 log = logging.getLogger(__name__)
 
@@ -330,3 +331,78 @@ class PhoneServer:
         return {"enabled": self.access.enabled, "listening": self.listening, "error": self.error,
                 "port": self.port, "addresses": lan_addresses(), "name": self.access.name,
                 "devices": self.access.public_devices()}
+
+
+# ------------------------------------------------------------ notifications
+ALERT_EVENTS = ("takeoff", "touchdown")
+# Events are numbered from 1 each time FSTrack starts: this tells the app when that happened.
+BOOT_ID = uuid.uuid4().hex[:12]
+
+
+def flight_brief(snap: dict, now: float, datalink: dict | None = None) -> dict:
+    """What the Android app's notifications need, from the live snapshot: small enough to ask for
+    every few seconds while the phone is in a pocket.
+
+    Times are durations from now (left_s, tod_in_s), not clock times, so a phone whose clock
+    differs from this PC's still counts down right. Time left matches the Live card (renderSched in
+    plan.js): with the plan's schedule, its pace for the rest of the route plus the planned taxi in;
+    otherwise the ground-speed ETA.
+    """
+    f = snap.get("flight") or {}
+    t = snap.get("telemetry") or {}
+    phase = f.get("phase", "idle")
+    p = snap.get("plan") or {}
+    planned = bool(p) and (not f.get("flight_id") or f.get("plan_id") == p.get("ofp_id"))
+    if not planned:
+        p = {}
+    pr = snap.get("progress") if planned else None
+
+    frac = None
+    if phase == "landed":
+        frac = 1.0
+    elif pr and pr.get("total_nm"):
+        frac = max(0.0, min(1.0, 1 - pr["to_go_nm"] / pr["total_nm"]))
+    elif planned or phase == "taxi_out":
+        frac = 0.0
+
+    left = None
+    if phase == "airborne":
+        air, block, taxi_in = p.get("est_air_s"), p.get("est_block_s"), p.get("taxi_in_s")
+        if taxi_in is None:
+            taxi_in = max(0, block - air) / 2 if block is not None and air is not None else 0
+        if (p.get("sched_out") or p.get("sched_in")) and f.get("takeoff") and air is not None:
+            arrives = now + air * (pr["to_go_nm"] / pr["total_nm"]) + taxi_in if pr and pr.get("total_nm") \
+                else f["takeoff"] + air + taxi_in
+        else:
+            arrives = (pr or {}).get("dest_eta")
+        if arrives is not None:
+            left = max(0, round(arrives - now))
+
+    tod_in = None
+    gs = t.get("ground_speed_kt") or 0
+    if phase == "airborne" and pr and pr.get("tod_nm") is not None and gs >= MIN_GS_FOR_ETA:
+        tod_in = round(pr["tod_nm"] / gs * 3600)
+
+    return {
+        "connected": bool(snap.get("connected")),
+        "sim": snap.get("sim"),
+        "phase": phase,
+        "flight_id": f.get("flight_id"),
+        "callsign": p.get("callsign") or f.get("callsign"),
+        "origin": p.get("origin") if planned else f.get("dep_ident"),
+        "destination": p.get("destination"),
+        "landing_vs_fpm": f.get("landing_vs_fpm"),
+        "progress": None if frac is None else round(frac, 4),
+        "left_s": left,
+        "tod_in_s": tod_in,
+        "tod_nm": pr.get("tod_nm") if pr else None,
+        "boot": BOOT_ID,
+        # Datalink messages from ATC (a clearance): the app shows them, and can answer WILCO.
+        "datalink": [{k: m[k] for k in ("id", "from", "text", "answers", "answered", "ago_s")}
+                     for m in (datalink or {}).get("messages", [])[-5:]],
+        # Waiting for one: the app keeps asking, also at the gate with the app closed.
+        "datalink_listening": bool((datalink or {}).get("listening")),
+        # Only what the app alerts on, and how long ago (the phone's clock may not match this PC's).
+        "events": [{"seq": e["seq"], "event": e["event"], "ago_s": max(0, round(now - e["t"]))}
+                   for e in snap.get("events", []) if e["event"].split(":")[0] in ALERT_EVENTS],
+    }

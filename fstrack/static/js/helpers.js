@@ -61,3 +61,13 @@ const gText = (g) => (g == null ? "—" : `${Number(g).toFixed(2)} G`);
 const landingHtml = (vs, g) => vs == null ? "—"
   : `<span class="${lrClass(vs)}">${lrText(vs)}</span>${g != null ? ` · <span class="${gClass(g)}">${gText(g)}</span>` : ""}`;
 const PHASE_LABEL = { idle: "No flight", taxi_out: "Taxi out", airborne: "Airborne", landed: "Landed" };
+// POST (JSON in and out) for a button: the answer, or null after a toast saying why it failed
+// (the server's reason when it gives one, else `failed`).
+async function postJson(url, body, failed) {
+  const r = await fetch(url, { method: "POST", ...(body !== undefined && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) })
+    .catch(() => null);
+  const d = r ? await r.json().catch(() => ({})) : {};
+  if (r?.ok) return d;
+  showToast(d.detail || failed);
+  return null;
+}

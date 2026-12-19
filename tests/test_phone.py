@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from fstrack.logbook import Logbook
-from fstrack.phone import DISCOVERY_REQUEST, MAX_ATTEMPTS, PairError, PhoneAccess, PhoneGate, PhoneServer
+from fstrack.phone import DISCOVERY_REQUEST, MAX_ATTEMPTS, PairError, PhoneAccess, PhoneGate, PhoneServer, flight_brief
 from fstrack.server import create_app
 from fstrack.service import TrackerService
 from fstrack.tracker import FlightTracker
@@ -82,6 +82,9 @@ def test_gate_lets_only_paired_phones_in(tmp_path):
         token = c.post("/api/phone/pair", json={"code": acc.code()[0], "device": "Pixel"}).json()["token"]
 
         assert c.get("/api/status", headers={"X-FSTrack-Token": token}).status_code == 200
+        assert c.get("/api/brief").status_code == 401
+        brief = c.get("/api/brief", headers={"X-FSTrack-Token": token}).json()
+        assert brief["phase"] == "idle" and brief["events"] == [] and brief["left_s"] is None
         c.cookies.set("fstrack_token", token)
         assert c.get("/").status_code == 200 and c.get("/api/phone/hello").json()["paired"] is True
         with c.websocket_connect("/ws/live") as ws:
@@ -165,3 +168,47 @@ def test_listener_and_discovery(tmp_path):
     finally:
         phone.stop()
     assert not phone.listening
+
+
+PLAN = {"ofp_id": "123", "callsign": "ASA42", "origin": "KSEA", "destination": "KPDX",
+        "est_air_s": 2400, "est_block_s": 3600, "taxi_in_s": 300, "sched_out": 900.0, "sched_in": 4500.0}
+
+
+def snap(phase, **kw):
+    return {"connected": True, "sim": "X-Plane", "telemetry": kw.pop("telemetry", {"ground_speed_kt": 420}),
+            "flight": {"phase": phase, "flight_id": 7, "plan_id": "123", "takeoff": 1000.0, "dep_ident": "KSEA",
+                       **kw.pop("flight", {})},
+            "plan": kw.pop("plan", PLAN), "progress": kw.pop("progress", None), "events": kw.pop("events", [])}
+
+
+def test_flight_brief_for_notifications():
+    pr = {"total_nm": 200.0, "to_go_nm": 50.0, "tod_nm": 70.0, "dest_eta": 99999.0}
+    b = flight_brief(snap("airborne", progress=pr, events=[
+        {"seq": 1, "event": "block_off", "t": 1}, {"seq": 2, "event": "takeoff", "t": 2},
+        {"seq": 3, "event": "touchdown:142", "t": 3}, {"seq": 4, "event": "bounce", "t": 4}]), now=2000.0)
+    assert (b["callsign"], b["origin"], b["destination"]) == ("ASA42", "KSEA", "KPDX")
+    assert b["progress"] == 0.75
+    assert b["left_s"] == 2400 * 0.25 + 300  # the plan's pace for the last quarter, plus taxi in
+    assert b["tod_in_s"] == 600  # 70 nm at 420 kt
+    assert b["events"] == [{"seq": 2, "event": "takeoff", "ago_s": 1998}, {"seq": 3, "event": "touchdown:142", "ago_s": 1997}]
+    assert b["boot"] and b["boot"] == flight_brief(snap("idle"), 0)["boot"]
+
+    # Past the top of descent, or crawling: no time to it.
+    assert flight_brief(snap("airborne", progress={**pr, "tod_nm": None}), 2000.0)["tod_in_s"] is None
+    assert flight_brief(snap("airborne", progress=pr, telemetry={"ground_speed_kt": 20}), 2000.0)["tod_in_s"] is None
+
+    # A plan for some other flight isn't used.
+    other = flight_brief(snap("airborne", progress=pr, flight={"plan_id": "999"}), 2000.0)
+    assert other["destination"] is None and other["left_s"] is None and other["progress"] is None
+    assert other["origin"] == "KSEA"
+
+    # No plan: no time left or progress, until landed.
+    assert flight_brief(snap("taxi_out", plan=None), 2000.0)["progress"] == 0.0
+    landed = flight_brief(snap("landed", plan=None, flight={"landing_vs_fpm": -142}), 2000.0)
+    assert landed["progress"] == 1.0 and landed["left_s"] is None and landed["landing_vs_fpm"] == -142
+
+    # Plan without its times, or without a schedule: the ground-speed ETA, like the Live card.
+    eta = flight_brief(snap("airborne", progress={**pr, "dest_eta": 2900.0}, plan={**PLAN, "est_air_s": None}), 2000.0)
+    assert eta["left_s"] == 900
+    unscheduled = {**PLAN, "sched_out": None, "sched_in": None}
+    assert flight_brief(snap("airborne", progress={**pr, "dest_eta": 2900.0}, plan=unscheduled), 2000.0)["left_s"] == 900

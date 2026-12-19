@@ -112,6 +112,10 @@ const TrafficCanvas = L.Canvas.extend({
     }
     ctx.restore();
   },
+  _redraw() {
+    if (mapZooming) { this._redrawRequest = null; return; }  // drawn when the zoom ends: see mapZooming in map.js
+    L.Canvas.prototype._redraw.call(this);
+  },
   nearest(layerPoint) {
     let best = null, bestD = HIT_PX * HIT_PX;
     for (const h of this._hits) {
@@ -128,16 +132,28 @@ trafficCanvas.getPane().firstChild?.style.setProperty("pointer-events", "none");
 // the live view (the card lives there). The map isn't moved: you can look and zoom anywhere
 // while an aircraft is selected.
 let trafficSel = null;
-map.on("click", (e) => {
-  const h = view === "map" ? trafficCanvas.nearest(e.layerPoint) : null;
-  if (!h) { closeTrafficCard(); closeAirport(); return; }
+// An aircraft goes first: clicking one opens its card, whatever is under it on the map (VATSIM ATC
+// areas and badges, airport codes...). The click is caught on its way down to those, since the aircraft
+// are drawn on a canvas that takes no clicks. Clicking anywhere else closes the cards.
+map.getContainer().addEventListener("click", (e) => {
+  if (map.dragging.moved() || e.target.closest(".leaflet-control-container, .leaflet-popup")) return;
+  if (!pickTraffic(map.mouseEventToLayerPoint(e))) return;
+  e.stopImmediatePropagation();  // also from Leaflet's own listener, on this same element
+  map.closePopup();
+}, true);
+map.on("click", () => { closeTrafficCard(); closeAirport(); });
+// Open the card of the aircraft at this point on the map, if there's one.
+function pickTraffic(layerPoint) {
+  const h = view === "map" ? trafficCanvas.nearest(layerPoint) : null;
+  if (!h) return false;
   trafficSel = { id: h.a.id, kind: h.style.kind, color: h.style.color };
   $("tc-plan").classList.add("hidden");
   fillTrafficCard(h.a, trafficSel);
   $("trafficcard").classList.remove("hidden");
   $("trafficcard").scrollTop = 0;
   drawSelectedRoute(h.a);
-});
+  return true;
+}
 function closeTrafficCard() {
   setMini($("trafficcard"), false);
   $("tc-plan").classList.add("hidden");
@@ -273,6 +289,7 @@ async function drawSelectedRoute(a) {
     ? fetch(`api/vatsim/route/${encodeURIComponent(a.callsign)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
     : Promise.resolve(null);
   const [dep, arr, points, plan] = await Promise.all([airportPos(a.departure), airportPos(a.arrival), trail, filed]);
+  await zoomSettled();  // see mapZooming in map.js
   sel.building = false;
   if (trafficSel !== sel) return;  // closed, or another aircraft picked, while we waited
   // VATSIM pilots are drawn a little in the past: leave out the trail they haven't reached yet.
@@ -375,7 +392,7 @@ function estimatedPath(dep, start, dir) {
 
 function updateSelectedRoute(a) {
   const sel = trafficSel;
-  if (!sel) return;
+  if (!sel || mapZooming) return;  // brought up to date when the map stops moving (moveend, below)
   sel.last = a;
   if (!sel.behindLine) return;
   a = asDrawn(a);

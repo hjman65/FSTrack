@@ -42,6 +42,13 @@ your aircraft, its trail and live instruments. It also records each flight in yo
   frequencies, the frequency for where you are, and ACARS: send datalink
   messages to ATC and **WILCO** frequency changes. The key and your SayIntentions account key stay
   on the PC and are only sent to SayIntentions.
+- **Datalink clearance (PDC).** On the ATC page, **Request clearance** asks SayIntentions ATC for your
+  departure clearance by CPDLC, over SayIntentions' own datalink network, logged on with your account key.
+  The callsign, type, airports, gate and ATIS letter are filled in from SayIntentions and your SimBrief
+  plan; the callsign must be the one SayIntentions knows your flight by. When the clearance comes back
+  it's shown there in full, with **WILCO**, **UNABLE** and **STANDBY**, and the phone app notifies you
+  with the clearance, which you can answer from the notification. Needs only a SayIntentions flight
+  running, no developer key. FSTrack only listens for the answer for 20 minutes after each request.
 - **Import from other trackers** (Logbook → Import flights): CSV or JSON exports from Volanta, Little
   Navmap, SimToolkitPro or a spreadsheet. Columns are recognised by their usual names, you see what
   was found before anything is added, and flights already in your logbook are skipped. For each aircraft in
@@ -66,7 +73,8 @@ your aircraft, its trail and live instruments. It also records each flight in yo
   altitude, distance to go and flight time on your Discord profile while the sim runs. It talks to the
   Discord app on the same PC.
 - **Accent colour** of your choice (Settings → Appearance).
-- **Android app.** Pair your phone with FSTrack on the PC and watch the live map over Wi‑Fi.
+- **Android app.** Pair your phone with FSTrack on the PC and watch the live map over Wi‑Fi, with
+  notifications for takeoff, landing, top of descent and the time left.
 - **Some edge cases are handled.** Pausing the sim doesn't break timers. Moving the aircraft in the sim
   (a teleport) ends the current flight. A taxi that never takes off is thrown away. A flight that ends
   in the air, for example when the sim crashes or you quit mid-flight, is saved as *incomplete*.
@@ -298,6 +306,15 @@ use it on its own.
 
 From then on the app opens straight to the map, keeps the screen on, and finds the PC again if its
 address changes. To remove a phone, use **Remove** next to it in FSTrack's Settings.
+
+**Notifications:** while connected to a PC, the app can tell you when the plane takes off and lands
+(with the touchdown rate), half an hour before the top of descent, and when your datalink clearance
+arrives (to read and answer **WILCO** right there), and keep a notification up with the time left and a
+progress bar. Turn each one on or off under **Phone app → Notifications** in the app's
+Settings. They come straight from FSTrack on your PC, so the phone has to be on the same Wi‑Fi, but the
+app can be closed. Top of descent and time left need a SimBrief plan for the flight. To keep asking the
+PC, Android shows a notification the whole time; it goes away by itself about 15 minutes after the sim
+stops with the app closed, or when you tap **Stop** on it.
 
 **Without a PC:** tap **Use without a PC** on the first screen (or in the app's Settings). You get the
 same map with weather, VATSIM, airport diagrams, SayIntentions' ATIS and frequencies (with your keys) and

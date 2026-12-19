@@ -59,20 +59,22 @@ async function refreshAtc() {
       style: (f) => ATC_STYLE[f.properties.kind],
       onEachFeature: (f, layer) => {
         const p = f.properties;
-        layer.bindPopup(atcPopup(p.name || p.id, p.controllers), { maxWidth: 420 });
+        const html = atcPopup(p.name || p.id, p.controllers);
+        layer.bindPopup(html, { maxWidth: 420 });
         const b = layer.getBounds();
         const onEdge = p.kind === "tracon";
         const at = onEdge ? L.latLng(b.getNorth(), b.getCenter().lng) : p.label ? L.latLng(p.label) : b.getCenter();
-        atcAreaLabel(at, p.kind, p.controllers, onEdge).bindPopup(atcPopup(p.name || p.id, p.controllers), { maxWidth: 420 }).addTo(atcLayer);
+        atcAreaLabel(at, p.kind, p.controllers, onEdge).bindPopup(html, { maxWidth: 420 }).addTo(atcLayer);
       },
     }).addTo(atcLayer);
     for (const c of d.circles) {
       const title = `${c.icao} ${c.name} (no published boundary)`;
+      const html = atcPopup(title, c.controllers);
       L.circle([c.lat, c.lon], { ...ATC_STYLE.tracon, radius: c.radius_nm * 1852, dashArray: "6 5" })
-        .bindPopup(atcPopup(title, c.controllers), { maxWidth: 420 }).addTo(atcLayer);
+        .bindPopup(html, { maxWidth: 420 }).addTo(atcLayer);
       const top = L.latLng(c.lat + c.radius_nm / 60, c.lon);  // 1 degree of latitude = 60 nm
       atcAreaLabel(top, "tracon", c.controllers.filter((x) => x.facility === "APP"), true)
-        .bindPopup(atcPopup(title, c.controllers), { maxWidth: 420 }).addTo(atcLayer);
+        .bindPopup(html, { maxWidth: 420 }).addTo(atcLayer);
     }
     for (const ap of d.airports) atcBadge(ap).addTo(atcLayer);
     setMapStatus("atc", null);

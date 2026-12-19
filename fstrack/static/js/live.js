@@ -108,16 +108,13 @@ function placeOwn(lat, lon) {
 // the map moves with it frame by frame, so the aircraft stays still on screen.
 const OWN_DELAY_S = 0.35;
 const own = { queue: [], shown: null, offset: null, raf: 0 };  // queue: [{ t, lat, lon, hdg, pt }], oldest first
-let zooming = false;
-map.on("zoomstart", () => { zooming = true; });
-map.on("zoomend", () => { zooming = false; });
 const turnTo = (a, b) => ((b - a + 540) % 360) - 180;  // shortest turn from heading a to b, degrees
 function drawOwn(pos) {
   own.shown = pos;
   const ll = placeOwn(pos.lat, pos.lon);
   const svg = planeMarker.getElement()?.querySelector("svg");
   if (svg) svg.style.transform = `rotate(${pos.hdg}deg)`;
-  if (view === "map" && follow && !zooming && !firstFix) {
+  if (view === "map" && follow && !mapZooming && !firstFix) {
     const off = map.latLngToContainerPoint(ll).subtract(map.getSize().divideBy(2));
     if (Math.abs(off.x) >= 1 || Math.abs(off.y) >= 1) map.panBy(off, { animate: false });
   }
@@ -186,6 +183,7 @@ function keepPoint(last, p) {
 }
 function ownFrame() {
   own.raf = 0;
+  if (mapZooming) { own.raf = requestAnimationFrame(ownFrame); return; }  // see mapZooming in map.js
   const q = own.queue;
   if (!planeMarker || !q.length) return;
   const at = Date.now() / 1000 + own.offset - OWN_DELAY_S;
@@ -208,13 +206,15 @@ function moveOwn(sample, snap) {
   own.offset = own.offset == null || snap ? o : Math.max(o, own.offset - 0.002);
   if (snap || !own.queue.length || sample.t <= own.queue[own.queue.length - 1].t) {
     own.queue = [sample];
-    commitOwn(sample.pt);
-    cancelAnimationFrame(own.raf); own.raf = 0;
-    drawOwn(sample);
-    return;
-  }
-  own.queue.push(sample);
-  if (own.queue.length > 40) commitOwn(own.queue.shift().pt);  // far behind (a hidden tab): catch up
+    cancelAnimationFrame(own.raf);
+    own.raf = 0;
+    if (!mapZooming) {
+      commitOwn(sample.pt);
+      drawOwn(sample);
+      return;
+    }  // else drawn by the first frame after the zoom: see mapZooming in map.js
+  } else own.queue.push(sample);
+  if (own.queue.length > 40 && !mapZooming) commitOwn(own.queue.shift().pt);  // far behind (a hidden tab): catch up
   if (!own.raf) own.raf = requestAnimationFrame(ownFrame);
 }
 // Keep the view on the world's main copy (-180 to 180). Dragging wraps by itself, but zooming in

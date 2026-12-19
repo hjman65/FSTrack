@@ -1,6 +1,7 @@
 package io.github.hjman65.fstrack
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONObject
 import java.io.IOException
 import java.net.DatagramPacket
@@ -19,7 +20,8 @@ data class PairedPc(val id: String, val name: String, val host: String, val port
 /** An FSTrack PC that answered on the local network. */
 data class FoundPc(val id: String, val name: String, val host: String, val port: Int)
 
-class PairException(message: String) : Exception(message)
+/** FSTrack on the PC said no. [status] is the HTTP status: 401 means this phone isn't paired (any more). */
+class PairException(message: String, val status: Int = 0) : Exception(message)
 
 fun baseUrl(host: String, port: Int): String = "http://${if (':' in host) "[$host]" else host}:$port/"
 
@@ -27,8 +29,11 @@ fun baseUrl(host: String, port: Int): String = "http://${if (':' in host) "[$hos
 object Store {
     private const val PREFS = "fstrack"
 
+    /** All of the app's settings live here (pairing, notifications, updates). */
+    fun prefs(ctx: Context): SharedPreferences = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
     fun load(ctx: Context): PairedPc? {
-        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val p = prefs(ctx)
         val token = p.getString("token", null) ?: return null
         val host = p.getString("host", null) ?: return null
         return PairedPc(p.getString("id", "") ?: "", p.getString("name", "your PC") ?: "your PC", host,
@@ -36,22 +41,22 @@ object Store {
     }
 
     fun save(ctx: Context, pc: PairedPc) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        prefs(ctx).edit()
             .putString("id", pc.id).putString("name", pc.name).putString("host", pc.host)
             .putInt("port", pc.port).putString("token", pc.token).apply()
     }
 
     fun clear(ctx: Context) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        prefs(ctx).edit()
             .remove("id").remove("name").remove("host").remove("port").remove("token").apply()
     }
 
     /** Chose "Use without a PC": the map opens on its own instead of asking to connect. */
     fun isStandalone(ctx: Context): Boolean =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("standalone", false)
+        prefs(ctx).getBoolean("standalone", false)
 
     fun setStandalone(ctx: Context, on: Boolean) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("standalone", on).apply()
+        prefs(ctx).edit().putBoolean("standalone", on).apply()
     }
 }
 
@@ -121,6 +126,14 @@ object Net {
         return PairedPc(j.getString("server_id"), j.optString("name", "your PC"), host, port, j.getString("token"))
     }
 
+    /** What the flight notifications need: phase, events, time left, top of descent (see FlightWatch). */
+    fun brief(pc: PairedPc): JSONObject = request("GET", pc.baseUrl + "api/brief", null, pc.token)
+
+    /** Answer a datalink message from ATC (WILCO, UNABLE...) through FSTrack on the PC. */
+    fun datalinkReply(pc: PairedPc, id: Int, answer: String) {
+        request("POST", pc.baseUrl + "api/acars/reply", JSONObject().put("id", id).put("answer", answer), pc.token)
+    }
+
     private fun request(method: String, url: String, body: JSONObject?, token: String?): JSONObject {
         val c = URL(url).openConnection() as HttpURLConnection
         try {
@@ -137,7 +150,7 @@ object Net {
             val text = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
             if (code >= 400) {
                 val detail = try { JSONObject(text).optString("detail") } catch (_: Exception) { "" }
-                throw PairException(detail.ifEmpty { "FSTrack answered with error $code" })
+                throw PairException(detail.ifEmpty { "FSTrack answered with error $code" }, code)
             }
             val j = JSONObject(text)
             if (j.optString("app", "fstrack") != "fstrack") throw PairException("That isn't FSTrack")

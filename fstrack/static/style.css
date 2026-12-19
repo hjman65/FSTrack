@@ -454,6 +454,8 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 #lb-clean { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); gap: 10px; }
 .settings .toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .settings .toggle input, .toggle input { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; }
+.app-notify { margin-top: 16px; display: flex; flex-direction: column; gap: 10px; }
+.app-notify p { margin: 0; }
 .settings a { color: var(--accent); }
 .swatches { display: flex; gap: 10px; }
 .swatches button { width: 30px; height: 30px; border-radius: 50%; border: 0; background: var(--c); padding: 0;
@@ -993,3 +995,12 @@ dd { margin: 0; font-family: var(--mono); font-size: 18px; }
   /* The airport card is as wide as the screen: the map buttons would cover its frequencies. */
   body:has(#airportcard:not(.hidden, .mini)) #map .leaflet-bottom.leaflet-right :is(.leaflet-control-zoom, .mapbtn) { display: none !important; }
 }
+
+/* Datalink clearance (PDC) on the ATC page */
+.dl { margin-bottom: 14px; }
+.dl-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
+.dl-form label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.dl-form input { width: 100%; text-transform: uppercase; }
+.dl-form button { grid-column: 1 / -1; }
+.dl-msg { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+.dl-msg pre { margin: 4px 0 8px; white-space: pre-wrap; word-break: break-word; font: 13px/1.45 var(--mono); }

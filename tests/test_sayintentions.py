@@ -210,3 +210,10 @@ def test_frequencies_stay_when_saying_what_they_are_for_needs_a_flight():
     clock.t += 2
     again = phone.airport("KSEA")
     assert first["more"] and not again["more"] and again["comms"] == first["comms"] and again["problem"] is None
+
+
+def test_pdc_defaults(si):
+    s, fake, clock, key = si
+    s.status()  # loads the ATIS
+    assert s.pdc_defaults() == {"callsign": "ASA1234", "origin": "KSEA", "dest": "KPDX", "stand": "N3", "atis": "B"}
+    assert s.account_key() == "PILOTKEY"

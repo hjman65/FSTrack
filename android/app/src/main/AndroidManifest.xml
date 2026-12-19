@@ -5,6 +5,12 @@
     <!-- Updating the app from FSTrack's GitHub releases (Android asks you to allow this once). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- Notifications about the flight on the PC: takeoff, landing, descent and the time left. They need a
+         foreground service to keep asking the PC while the phone is in a pocket, and the phone awake during a flight. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- allowBackup off: the pairing token stays on this phone. Cleartext: FSTrack on the PC
          serves plain HTTP on the local network (the token keeps strangers out). -->
@@ -30,6 +36,14 @@
             android:name=".MapActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode" />
+        <service
+            android:name=".FlightWatch"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Follows the flight simulator session on the user's own PC over the local network, for flight progress notifications" />
+        </service>
         <receiver
             android:name=".InstallReceiver"
             android:exported="false" />

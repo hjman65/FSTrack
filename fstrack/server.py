@@ -21,7 +21,8 @@ from .diagrams import DiagramError, DiagramStore
 from .hangar import AlreadyThere, HangarError
 from .discord import DiscordPresence
 from .logbook import Logbook
-from .phone import TOKEN_COOKIE, PairError, PhoneServer
+from .acars import Datalink
+from .phone import TOKEN_COOKIE, PairError, PhoneServer, flight_brief
 from .plan import PlanManager, Settings, public_settings
 from .service import TrackerService
 from .taxi import TaxiRoutes
@@ -68,7 +69,7 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
                diagrams: DiagramStore | None = None, vatsim: Vatsim | None = None,
                vatsim_atc: VatsimATC | None = None, phone: PhoneServer | None = None,
                navdata: NavData | None = None, sayintentions: SayIntentions | None = None,
-               discord: DiscordPresence | None = None) -> FastAPI:
+               discord: DiscordPresence | None = None, datalink: Datalink | None = None) -> FastAPI:
     updater = updater or Updater()
     weather = weather or Weather()
     vatsim = vatsim or Vatsim()
@@ -85,6 +86,7 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
     sayintentions = sayintentions or SayIntentions(
         dev_key=lambda: settings.get().get("sayintentions_dev_key", "") if settings is not None else "",
         position=_si_position, airport=_si_airport)
+    datalink = datalink or Datalink(logon=sayintentions.account_key)
     # Trails on the ground follow the taxiways (needs airport diagrams).
     taxi = TaxiRoutes(airports, diagrams) if airports is not None and diagrams is not None else None
 
@@ -97,6 +99,7 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
         if discord is not None:
             await asyncio.to_thread(discord.stop)
         updater.stop()
+        datalink.stop()
         vatsim.stop()
         await asyncio.to_thread(service.stop)
 
@@ -178,6 +181,11 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
         return {"app": "fstrack", "id": ph.access.server_id, "name": ph.access.name, "version": __version__,
                 "paired": ph.access.check(token) is not None}
 
+    @app.get("/api/brief")
+    def flight_brief_for_phone() -> dict:
+        """For the app's notifications (takeoff, landing, top of descent, time left)."""
+        return flight_brief(snapshot(), time.time(), datalink.state())
+
     # ------------------------------------------------------------ settings
     @app.get("/api/sayintentions")
     async def sayintentions_status(brief: bool = False) -> dict:
@@ -198,6 +206,34 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
             raise HTTPException(400, str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(502, "SayIntentions didn't take the message") from exc
+
+    # Datalink clearance (PDC) with SayIntentions ATC: see acars.py.
+    @app.get("/api/acars")
+    async def acars_state() -> dict:
+        suggest = await asyncio.to_thread(sayintentions.pdc_defaults)
+        plan = _plans().summary() if plans is not None else None
+        if plan:
+            suggest = {"type": plan.get("aircraft_icao") or "", **suggest}
+            for k, v in (("callsign", plan.get("callsign")), ("origin", plan.get("origin")), ("dest", plan.get("destination"))):
+                suggest[k] = suggest.get(k) or v or ""
+        return {**datalink.state(), "suggest": suggest}
+
+    @app.post("/api/acars/pdc")
+    async def acars_pdc(body: dict) -> dict:
+        try:
+            return await asyncio.to_thread(datalink.request_pdc, body.get("callsign"), body.get("type"), body.get("origin"),
+                                           body.get("dest"), body.get("stand", ""), body.get("atis", ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/acars/reply")
+    async def acars_reply(body: dict) -> dict:
+        try:
+            return await asyncio.to_thread(datalink.reply, int(body.get("id", 0)), body.get("answer", ""))
+        except KeyError as exc:
+            raise HTTPException(404, "No such message") from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @app.post("/api/sayintentions/wilco")
     async def sayintentions_wilco() -> dict:

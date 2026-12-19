@@ -175,6 +175,23 @@ if (window.FSTrackAndroid?.isStandalone) {
     $("app-version").textContent = `v${window.FSTrackAndroid.appVersion()}`;
     $("app-update").addEventListener("click", () => window.FSTrackAndroid.checkForUpdates());
   }
+  if (!STANDALONE && window.FSTrackAndroid.notifySettings) {  // apps from 0.20.0 on: flight notifications
+    const boxes = [...document.querySelectorAll("[data-notify]")];
+    // Also called by the app when Android's permission may have changed.
+    window.onAndroidNotify = () => {
+      let st;
+      try { st = JSON.parse(window.FSTrackAndroid.notifySettings()); } catch { return; }
+      for (const b of boxes) b.checked = !!st[b.dataset.notify];
+      $("app-notify-off").classList.toggle("hidden", st.allowed || !boxes.some((b) => b.checked));
+    };
+    for (const b of boxes) b.addEventListener("change", () => {
+      window.FSTrackAndroid.setNotify(b.dataset.notify, b.checked);
+      window.onAndroidNotify();
+    });
+    $("app-notify-allow").addEventListener("click", () => window.FSTrackAndroid.allowNotifications());
+    $("app-notify").classList.remove("hidden");
+    window.onAndroidNotify();
+  }
 }
 let phoneTimer = null;
 async function loadPhone() {

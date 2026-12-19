@@ -30,6 +30,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from .acars import CALLSIGN
+
 log = logging.getLogger(__name__)
 
 LOCAL_URL = "http://localhost:43117/flightJSON"
@@ -43,6 +45,9 @@ ONE_CALL_S = 1.2  # between the two calls an airport takes
 AIRSPACE_EVERY_S = 60.0  # the frequencies where you are (SayIntentions allows one call a second)
 ACARS_MAX = 128
 MAX_COMMS = 200
+PHONETIC = {"ALFA", "ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT", "GOLF", "HOTEL", "INDIA", "JULIET", "JULIETT",
+            "KILO", "LIMA", "MIKE", "NOVEMBER", "OSCAR", "PAPA", "QUEBEC", "ROMEO", "SIERRA", "TANGO", "UNIFORM",
+            "VICTOR", "WHISKEY", "WHISKY", "XRAY", "YANKEE", "ZULU"}
 # The parts of the flight file shown in FSTrack (never the email or the account key).
 CURRENT = {"flight_origin": "origin", "flight_destination": "destination", "flight_plan_route": "route",
            "flight_plan_sid": "sid", "flight_plan_star": "star", "flight_plan_departing_runway": "dep_runway",
@@ -324,6 +329,26 @@ class SayIntentions:
             return {"accepted": False}
         return {"accepted": bool(d.get("accepted")), "station": d.get("station"), "frequency": d.get("frequency"),
                 "message": d.get("message") or d.get("error")}
+
+    def account_key(self) -> str:
+        """For the datalink (acars.py), which logs on with it. Never passed to the page."""
+        with self._lock:
+            self._refresh_flight(self._clock())
+            return self._api_key
+
+    def pdc_defaults(self) -> dict:
+        """What SayIntentions knows for a clearance request: callsign, airports, gate, the ATIS letter."""
+        with self._lock:
+            self._refresh_flight(self._clock())
+            f = self._flight or {}
+            origin = str(f.get("origin") or "").upper()
+            word = re.search(r"\bINFORMATION\s+([A-Z]+)\b", str((self._wx.get(origin) or {}).get("atis") or "").upper())
+            word = word.group(1) if word else ""
+            letter = word if len(word) == 1 else word[0] if word in PHONETIC else ""
+            callsign = next((str(c).upper() for c in (f.get("callsign_icao"), f.get("callsign"))
+                             if c and CALLSIGN.match(str(c).upper())), "")
+            return {"callsign": callsign, "origin": origin, "dest": str(f.get("destination") or "").upper(),
+                    "stand": str(f.get("gate") or ""), "atis": letter}
 
     def _refresh_flight(self, now: float) -> None:
         if now - self._flight_at >= FLIGHT_EVERY_S:

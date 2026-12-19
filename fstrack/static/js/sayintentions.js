@@ -47,6 +47,7 @@ async function pollSI() {
     si = full ? d : d.running ? { ...si, ...d } : null;
   } catch { return; }
   renderSI();
+  if (view === "atc" && si?.running) pollDL();
   $("atc-tab").classList.toggle("hidden", !si?.running);
   if (view === "atc" && !si?.running) {  // closed while its page was open
     setView("live");
@@ -129,21 +130,79 @@ function renderSIMap(s) {
   }
 }
 
+// ---------------------------------------------------------------- datalink clearance (PDC)
+// Asked for by CPDLC over SayIntentions' datalink (acars.py on the PC); the answer is shown here, and on the
+// phone as a notification, with WILCO and UNABLE.
+const DL_FIELDS = ["callsign", "type", "stand", "origin", "dest", "atis"];
+let dl = null, dlKey = "", dlFormOpen = false;
+async function pollDL() {
+  try {
+    const r = await fetch("api/acars");
+    if (!r.ok) return;
+    dl = await r.json();
+  } catch { return; }
+  renderDL();
+}
+const agoText = (s) => (s < 60 ? "just now" : `${fmtMins(s / 60)} ago`);
+function renderDL() {
+  if (!dl) return;
+  // Fill in what SayIntentions and the plan know, without overwriting what's been typed.
+  for (const k of DL_FIELDS) {
+    const el = $(`dl-${k}`);
+    if (!el.value && document.activeElement !== el && dl.suggest?.[k]) el.value = dl.suggest[k];
+  }
+  const msgs = dl.messages || [];
+  // Once asked, the answer matters more than the form: it comes back with "New request".
+  const asked = !!dl.request && (dl.waiting || msgs.length > 0);
+  $("dl-form").classList.toggle("hidden", asked && !dlFormOpen);
+  $("dl-again").classList.toggle("hidden", !asked || dlFormOpen);
+  $("dl-status").innerHTML = dl.error ? `<span class="err">${esc(dl.error)}</span>`
+    : dl.waiting ? `Requested ${esc(agoText(dl.sent_ago_s))}. Waiting for ${esc(dl.station)}…`
+    : dl.request && !msgs.length ? "Requested." : "";
+  // Rebuilt only when something changed, so a button isn't swapped out from under a tap.
+  const key = JSON.stringify(msgs.map((m) => [m.id, m.answered]));
+  if (key === dlKey) return;
+  dlKey = key;
+  $("dl-msgs").innerHTML = msgs.slice().reverse().map((m) => {
+    const open = m.answers.length && (!m.answered || m.answered === "STANDBY");
+    return `<div class="dl-msg"><div class="si-meta">${esc(m.from)}${m.kind === "telex" ? " <i>telex</i>" : ""}</div>
+      <pre>${esc(m.text)}</pre>${open ? `<div class="row wrap">${m.answers.filter((a) => a !== m.answered).map((a) =>
+        `<button class="btn${a === "WILCO" || a === "ROGER" || a === "AFFIRM" ? " primary" : ""}" type="button" data-dl="${m.id}" data-answer="${esc(a)}">${esc(a)}</button>`).join("")}</div>`
+      : m.answered ? `<p class="muted small">${esc(m.answered)} sent</p>` : ""}</div>`;
+  }).join("");
+}
+$("dl-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const body = Object.fromEntries(DL_FIELDS.map((k) => [k, $(`dl-${k}`).value.trim()]));
+  if (!await postJson("api/acars/pdc", body, "Couldn't send the request")) return;
+  showToast("Clearance requested");
+  dlFormOpen = false;
+  pollDL();
+});
+$("dl-again").addEventListener("click", () => { dlFormOpen = true; renderDL(); });
+$("dl-msgs").addEventListener("click", async (e) => {
+  const b = e.target instanceof Element ? e.target.closest("[data-dl]") : null;
+  if (!b) return;
+  b.disabled = true;
+  if (!await postJson("api/acars/reply", { id: Number(b.dataset.dl), answer: b.dataset.answer }, "Couldn't send the answer")) {
+    b.disabled = false;
+    return;
+  }
+  showToast(`${b.dataset.answer} sent`);
+  pollDL();
+});
+
 $("si-acars").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("si-acars-text").value.trim();
   if (!text) return;
-  const r = await fetch("api/sayintentions/acars", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) })
-    .catch(() => null);
-  const d = r ? await r.json().catch(() => ({})) : {};
-  if (!r?.ok) { showToast(d.detail || "Couldn't send the message"); return; }
+  if (!await postJson("api/sayintentions/acars", { text }, "Couldn't send the message")) return;
   $("si-acars-text").value = "";
   showToast("ACARS message sent");
   setTimeout(pollSI, 2500);
 });
 $("si-wilco").addEventListener("click", async () => {
-  const r = await fetch("api/sayintentions/wilco", { method: "POST" }).catch(() => null);
-  const d = r ? await r.json().catch(() => ({})) : {};
-  if (!r?.ok) { showToast(d.detail || "SayIntentions didn't answer"); return; }
+  const d = await postJson("api/sayintentions/wilco", undefined, "SayIntentions didn't answer");
+  if (!d) return;
   showToast(d.accepted ? `Contact ${d.station || "the next controller"}${d.frequency ? ` on ${siFreq(d.frequency)}` : ""}` : d.message || "No frequency change to accept");
 });
