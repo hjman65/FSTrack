@@ -268,7 +268,9 @@ body:not(.mapview) .mapui-only { display: none !important; }
 .si-msg .atc { color: var(--text); padding-left: 12px; border-left: 2px solid var(--accent); }
 .si-msg.acars .atc { font-family: var(--mono); font-size: 13px; border-left-color: var(--warn); }
 .si-acars { display: flex; gap: 8px; }
-.si-acars input { flex: 1; text-transform: uppercase; }
+.si-acars input { flex: 1; min-width: 0; text-transform: uppercase; }
+.si-acars #si-acars-to { flex: 0 0 5.5em; }
+.si-radio .si-acars { justify-content: flex-end; }
 .si-h { font: 600 13px var(--sans); color: var(--muted); margin: 18px 0 8px; }
 .si-freq { display: flex; gap: 12px; align-items: baseline; padding: 4px 0; font-size: 13.5px; color: var(--text-2); }
 .si-freq b { font: 500 14px var(--mono); color: var(--text); min-width: 64px; }

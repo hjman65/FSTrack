@@ -111,6 +111,27 @@ def test_errors():
     assert d.state()["error"].endswith("callsign already in use") and d.state()["request"] is None
 
 
+def test_telex_to_atc():
+    d, net, clock = link()
+    st = d.send_telex("asa42", "kzse", "  request   climb fl360 ")
+    assert net.sent == [{"logon": "ACCOUNTKEY", "from": "ASA42", "to": "KZSE", "type": "telex", "packet": "REQUEST CLIMB FL360"}]
+    assert st["sent"] == "REQUEST CLIMB FL360" and st["to"] == "KZSE" and st["listening"] and st["request"] is None
+    net.inbox = ["{KZSE telex {CLIMB AND MAINTAIN FL360}}"]
+    clock.t += 20
+    d.tick()
+    assert [(m["from"], m["text"]) for m in d.state()["messages"]] == [("KZSE", "CLIMB AND MAINTAIN FL360")]
+
+    # A PDC for the same flight keeps that; a new callsign starts afresh.
+    d.request_pdc("ASA42", "B738", "KSEA", "KPDX")
+    assert len(d.state()["messages"]) == 1
+    d.send_telex("ASA43", "KSEA", "HELLO")
+    assert d.state()["messages"] == [] and d.state()["request"] is None and d.state()["callsign"] == "ASA43"
+
+    for args, msg in ((("A", "KSEA", "HI"), "callsign"), (("ASA42", "K", "HI"), "who it's for"), (("ASA42", "KSEA", "  "), "empty")):
+        with pytest.raises(ValueError, match=msg):
+            d.send_telex(*args)
+
+
 def test_readable():
     assert readable("@ASA42@ CLRD  TO @KPDX@\r\nSQUAWK @1234@") == "ASA42 CLRD TO KPDX\nSQUAWK 1234"
 
@@ -136,3 +157,8 @@ def test_api_and_phone_brief():
     assert c.post("/api/acars/reply", json={"id": 1, "answer": "WILCO"}).json()["messages"][0]["answered"] == "WILCO"
     assert c.post("/api/acars/reply", json={"id": 5, "answer": "WILCO"}).status_code == 404
     assert flight_brief({"flight": {}}, 0)["datalink"] == []
+
+    # A telex from the page: the callsign comes from the datalink when the page doesn't send one.
+    r = c.post("/api/acars/telex", json={"to": "KSEA", "text": "request taxi"})
+    assert r.status_code == 200 and net.sent[-1]["from"] == "ASA42" and net.sent[-1]["packet"] == "REQUEST TAXI"
+    assert c.post("/api/acars/telex", json={"to": "KSEA", "text": ""}).status_code == 400

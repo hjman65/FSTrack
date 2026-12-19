@@ -314,16 +314,12 @@
           <section aria-label="Radio" class="panel-card grow2 si-radio">
             <h2>Radio</h2>
             <div id="si-comms" class="si-comms"></div>
-            <form id="si-acars" class="si-acars hidden" autocomplete="off">
-              <input id="si-acars-text" type="text" maxlength="128" placeholder="ACARS message to ATC, e.g. REQUEST PDC" aria-label="ACARS message to ATC">
-              <button class="btn" type="submit">Send</button>
-              <button id="si-wilco" class="btn" type="button" title="Accept the last datalink frequency change">WILCO</button>
-            </form>
+            <div class="si-acars"><button id="si-wilco" class="btn hidden" type="button" title="Accept the last datalink frequency change">WILCO frequency change</button></div>
           </section>
           <section aria-label="Clearance" class="panel-card grow1">
-            <h2>Clearance</h2>
+            <h2>Clearance and datalink</h2>
             <div id="dl" class="dl">
-              <h3 class="si-h">Datalink clearance (PDC)</h3>
+              <h3 class="si-h">Datalink</h3>
               <div id="dl-msgs"></div>
               <p id="dl-status" class="muted small" role="status"></p>
               <button id="dl-again" class="linkbtn hidden" type="button">New request</button>
@@ -335,6 +331,12 @@
                 <label>To<input id="dl-dest" type="text" maxlength="4" required></label>
                 <label>ATIS<input id="dl-atis" type="text" maxlength="1"></label>
                 <button class="btn primary" type="submit">Request clearance</button>
+              </form>
+              <h3 class="si-h">Message to ATC</h3>
+              <form id="si-acars" class="si-acars" autocomplete="off">
+                <input id="si-acars-to" type="text" maxlength="8" placeholder="To" aria-label="To (station, like KSEA)" title="Who it's for: an airport or centre, like KSEA">
+                <input id="si-acars-text" type="text" maxlength="200" placeholder="Like REQUEST CLIMB FL360" aria-label="Datalink message to ATC">
+                <button class="btn" type="submit">Send</button>
               </form>
             </div>
             <div id="si-clear" class="kvlist plain"></div>

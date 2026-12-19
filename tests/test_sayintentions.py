@@ -95,22 +95,12 @@ def test_no_developer_key_no_online_calls(si):
     key["v"] = ""
     st = s.status()
     assert st["running"] and not st["transcript"] and st["comms"] == [] and fake.calls == []
-    with pytest.raises(ValueError):
-        s.send_acars("REQUEST PDC")
 
 
 def test_not_running(si):
     s, fake, _, _ = si
     fake.flight = {}
     assert s.status()["running"] is False
-
-
-def test_acars(si):
-    s, fake, _, _ = si
-    s.status()
-    assert s.send_acars("  request   pdc  ")["sent"] == "request pdc"
-    name, q, _ = fake.calls[-1]
-    assert name == "sayAs" and q["channel"] == "ACARS_IN" and q["message"] == "request pdc" and q["message_type"] == "telex"
 
 
 def test_any_airport_looked_up_and_cached(si):

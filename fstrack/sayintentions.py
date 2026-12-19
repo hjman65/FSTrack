@@ -43,7 +43,6 @@ SQUAWK_EVERY_S = 15.0
 WX_EVERY_S = 120.0  # ATIS and airport frequencies
 ONE_CALL_S = 1.2  # between the two calls an airport takes
 AIRSPACE_EVERY_S = 60.0  # the frequencies where you are (SayIntentions allows one call a second)
-ACARS_MAX = 128
 MAX_COMMS = 200
 PHONETIC = {"ALFA", "ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT", "GOLF", "HOTEL", "INDIA", "JULIET", "JULIETT",
             "KILO", "LIMA", "MIKE", "NOVEMBER", "OSCAR", "PAPA", "QUEBEC", "ROMEO", "SIERRA", "TANGO", "UNIFORM",
@@ -306,18 +305,6 @@ class SayIntentions:
                           "here": (lo is None or alt >= lo) and (hi is None or alt <= hi)})
         airspace = [{"type": a.get("type"), "name": a.get("name"), "class": a.get("class")} for a in d.get("airspace") or []]
         self._airspace = {"frequencies": freqs[:30], "airspace": airspace[:6]}
-
-    def send_acars(self, text: str, kind: str = "telex") -> dict:
-        """Send SayIntentions ATC an ACARS message (a datalink request: a clearance, a frequency...)."""
-        text = " ".join(str(text or "").split())[:ACARS_MAX]
-        if not text:
-            raise ValueError("The message is empty.")
-        with self._lock:
-            if not (self._dev_key() and self._api_key):
-                raise ValueError("SayIntentions isn't connected: start a SayIntentions flight and add your developer key in Settings.")
-            self._sapi("sayAs", channel="ACARS_IN", message=text, message_type="cpdlc" if kind == "cpdlc" else "telex")
-            self._comms_at = float("-inf")  # pick up the answer soon
-        return {"sent": text}
 
     def accept_handoff(self) -> dict:
         """WILCO to the last CPDLC frequency change: SayIntentions moves you to the new controller."""

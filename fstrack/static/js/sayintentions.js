@@ -77,7 +77,7 @@ function renderSI() {
     const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     box.innerHTML = !si.transcript
       ? `<p class="muted">Add your SayIntentions developer key in <button class="linkbtn" data-goto="settings" type="button">Settings</button>
-          to see the radio transcript, ATIS and frequencies here, and to send ACARS messages.</p>`
+          to see the radio transcript, ATIS and frequencies here.</p>`
       : (si.comms_error ? `<p class="err">${esc(si.comms_error)}</p>` : "")
         + (comms.length ? comms.map((c) => `<div class="si-msg${c.acars ? " acars" : ""}">
             <div class="si-meta"><span class="mono">${c.t ? esc(String(c.t).slice(11, 16)) + "Z" : ""}</span>
@@ -86,7 +86,7 @@ function renderSI() {
           : `<p class="muted">Nothing said on the radio yet.</p>`);
     if (atEnd) box.scrollTop = box.scrollHeight;
   }
-  $("si-acars").classList.toggle("hidden", !si.transcript);
+  $("si-wilco").classList.toggle("hidden", !si.transcript);
 
   // What ATC has given you
   const rows = [];
@@ -132,7 +132,7 @@ function renderSIMap(s) {
 
 // ---------------------------------------------------------------- datalink clearance (PDC)
 // Asked for by CPDLC over SayIntentions' datalink (acars.py on the PC); the answer is shown here, and on the
-// phone as a notification, with WILCO and UNABLE.
+// phone as a notification, with WILCO and UNABLE. "Message to ATC" sends a telex the same way.
 const DL_FIELDS = ["callsign", "type", "stand", "origin", "dest", "atis"];
 let dl = null, dlKey = "", dlFormOpen = false;
 async function pollDL() {
@@ -151,6 +151,9 @@ function renderDL() {
     const el = $(`dl-${k}`);
     if (!el.value && document.activeElement !== el && dl.suggest?.[k]) el.value = dl.suggest[k];
   }
+  // Messages go to whoever has the clearance, or the departure airport, unless you say otherwise.
+  const to = $("si-acars-to"), toWho = dl.station || dl.suggest?.origin;
+  if (!to.value && document.activeElement !== to && toWho) to.value = toWho;
   const msgs = dl.messages || [];
   // Once asked, the answer matters more than the form: it comes back with "New request".
   const asked = !!dl.request && (dl.waiting || msgs.length > 0);
@@ -196,10 +199,12 @@ $("si-acars").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("si-acars-text").value.trim();
   if (!text) return;
-  if (!await postJson("api/sayintentions/acars", { text }, "Couldn't send the message")) return;
+  const body = { to: $("si-acars-to").value.trim(), text, callsign: $("dl-callsign").value.trim() };
+  const d = await postJson("api/acars/telex", body, "Couldn't send the message");
+  if (!d) return;
   $("si-acars-text").value = "";
-  showToast("ACARS message sent");
-  setTimeout(pollSI, 2500);
+  showToast(`Sent to ${d.to}`);
+  pollDL();
 });
 $("si-wilco").addEventListener("click", async () => {
   const d = await postJson("api/sayintentions/wilco", undefined, "SayIntentions didn't answer");

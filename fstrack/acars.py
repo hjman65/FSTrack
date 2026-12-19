@@ -1,4 +1,5 @@
-"""Datalink with SayIntentions ATC: ask for your departure clearance (PDC) by CPDLC, and answer it.
+"""Datalink with SayIntentions ATC: ask for your departure clearance (PDC) by CPDLC, answer it, and send
+ATC a free-text telex (a request, a question).
 
 SayIntentions runs its own ACARS network, a drop-in replacement for Hoppie's: every call is a POST
 to connect.html with your logon (your SayIntentions account key, read from its flight file), `from`
@@ -7,10 +8,11 @@ to connect.html with your logon (your SayIntentions account key, read from its f
 - sends the request: a telex to the departure airport, in the usual PDC wording
   ("REQUEST PREDEP CLEARANCE ASA42 B738 TO KPDX AT KSEA STAND N12 ATIS C"),
 - polls for the answer (`ok {KSEA cpdlc {/data2/3//WU/CLD ...}} {...}`), and
+- sends a telex you write to the station you name (an airport or centre, like KSEA or KZSE),
 - answers a CPDLC message that asks for one (WILCO, UNABLE, ROGER...): `/data2/<ours>/<theirs>/N/WILCO`.
 
 The network asks for a poll every 45-75 s, or every 20 s for a short while when something's going on.
-So FSTrack polls only after a request: every 20 s for 5 minutes after anything happens, then about once
+So FSTrack polls only after it sends something: every 20 s for 5 minutes after anything happens, then about once
 a minute, and stops 20 minutes after the last thing (or once the clearance is answered).
 
 The callsign must be the one SayIntentions knows the flight by, or the answer goes to someone else.
@@ -39,6 +41,8 @@ ANSWERS = {"WU": ("WILCO", "UNABLE", "STANDBY"), "AN": ("AFFIRM", "NEGATIVE", "S
 _ITEM = re.compile(r"\{([A-Z0-9]+)\s+([a-z\-]+)\s+\{([^}]*)\}\}")
 _CPDLC = re.compile(r"^/data2/(\d+)/(\d*)/([A-Z]{1,2})/(.*)$", re.DOTALL)
 _ICAO = re.compile(r"^[A-Z]{4}$")
+_STATION = re.compile(r"^[A-Z0-9]{3,8}$")
+TELEX_MAX = 200
 _TYPE = re.compile(r"^[A-Z0-9]{2,4}$")
 CALLSIGN = re.compile(r"^[A-Z0-9]{2,8}$")  # also what sayintentions.py offers as the callsign
 
@@ -135,15 +139,38 @@ class Datalink:
         with self._net:
             self._call(callsign, origin, "telex", text)
             with self._lock:
-                if callsign != self._callsign:
-                    self._messages, self._min = [], 1  # a new flight
-                now = self._clock()
-                self._callsign, self._station = callsign, origin
-                self._request, self._sent_at, self._waiting = text, now, True
+                now = self._sent_by(callsign)
+                self._station, self._request, self._sent_at, self._waiting = origin, text, now, True
                 self._next_poll = float("inf")
                 self._active(now)
         self._start()
         return self.state()
+
+    def send_telex(self, callsign: str, to: str, text: str) -> dict:
+        """A message you wrote, to the station you name. Its answer turns up with the others."""
+        callsign, to = (str(v or "").strip().upper() for v in (callsign, to))
+        text = " ".join(str(text or "").upper().split())[:TELEX_MAX]
+        if not CALLSIGN.match(callsign):
+            raise ValueError("Enter your callsign as SayIntentions knows it, like ASA42.")
+        if not _STATION.match(to):
+            raise ValueError("Enter who it's for: an airport or centre, like KSEA.")
+        if not text:
+            raise ValueError("The message is empty.")
+        with self._net:
+            self._call(callsign, to, "telex", text)
+            with self._lock:
+                self._active(self._sent_by(callsign))
+        self._start()
+        return {**self.state(), "sent": text, "to": to}
+
+    def _sent_by(self, callsign: str) -> float:
+        """With self._lock held, after a send works: a new callsign is a new flight. Returns the time."""
+        if callsign != self._callsign:
+            self._messages, self._min = [], 1
+            self._station = self._request = self._sent_at = None
+            self._waiting = False
+        self._callsign = callsign
+        return self._clock()
 
     def reply(self, msg_id: int, answer: str) -> dict:
         answer = str(answer or "").upper()
@@ -229,6 +256,7 @@ class Datalink:
         with self._lock:
             now = self._clock()
             return {
+                "callsign": self._callsign,
                 "station": self._station,
                 "request": self._request,
                 "sent_ago_s": round(now - self._sent_at) if self._sent_at is not None else None,

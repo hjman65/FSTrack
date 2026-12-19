@@ -198,31 +198,36 @@ def create_app(service: TrackerService, logbook: Logbook, updater: Updater | Non
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
-    @app.post("/api/sayintentions/acars")
-    async def sayintentions_acars(body: dict) -> dict:
-        try:
-            return await asyncio.to_thread(sayintentions.send_acars, body.get("text", ""), body.get("kind", "telex"))
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(502, "SayIntentions didn't take the message") from exc
-
-    # Datalink clearance (PDC) with SayIntentions ATC: see acars.py.
-    @app.get("/api/acars")
-    async def acars_state() -> dict:
-        suggest = await asyncio.to_thread(sayintentions.pdc_defaults)
+    # Datalink with SayIntentions ATC (a PDC, telexes, CPDLC answers): see acars.py.
+    def dl_suggest() -> dict:
+        """What SayIntentions and the SimBrief plan know for the forms: callsign, type, airports..."""
+        suggest = sayintentions.pdc_defaults()
         plan = _plans().summary() if plans is not None else None
         if plan:
             suggest = {"type": plan.get("aircraft_icao") or "", **suggest}
             for k, v in (("callsign", plan.get("callsign")), ("origin", plan.get("origin")), ("dest", plan.get("destination"))):
                 suggest[k] = suggest.get(k) or v or ""
-        return {**datalink.state(), "suggest": suggest}
+        return suggest
+
+    @app.get("/api/acars")
+    async def acars_state() -> dict:
+        return {**datalink.state(), "suggest": await asyncio.to_thread(dl_suggest)}
 
     @app.post("/api/acars/pdc")
     async def acars_pdc(body: dict) -> dict:
         try:
             return await asyncio.to_thread(datalink.request_pdc, body.get("callsign"), body.get("type"), body.get("origin"),
                                            body.get("dest"), body.get("stand", ""), body.get("atis", ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/acars/telex")
+    async def acars_telex(body: dict) -> dict:
+        def send() -> dict:
+            callsign = body.get("callsign") or datalink.state()["callsign"] or dl_suggest().get("callsign")
+            return datalink.send_telex(callsign, body.get("to"), body.get("text"))
+        try:
+            return await asyncio.to_thread(send)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 

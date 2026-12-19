@@ -39,8 +39,7 @@ your aircraft, its trail and live instruments. It also records each flight in yo
   you (SID, STAR, runways, gate, squawk, takeoff and landing clearances) on an **ATC** page, whose tab is there only while it runs, and
   your gate on the map. With a personal SayIntentions developer key in Settings (from the **Developer
   Key** page of their pilot portal) you also get the radio transcript, each airport's ATIS and
-  frequencies, the frequency for where you are, and ACARS: send datalink
-  messages to ATC and **WILCO** frequency changes. The key and your SayIntentions account key stay
+  frequencies, the frequency for where you are, and **WILCO** for datalink frequency changes. The key and your SayIntentions account key stay
   on the PC and are only sent to SayIntentions.
 - **Datalink clearance (PDC).** On the ATC page, **Request clearance** asks SayIntentions ATC for your
   departure clearance by CPDLC, over SayIntentions' own datalink network, logged on with your account key.
@@ -49,6 +48,8 @@ your aircraft, its trail and live instruments. It also records each flight in yo
   it's shown there in full, with **WILCO**, **UNABLE** and **STANDBY**, and the phone app notifies you
   with the clearance, which you can answer from the notification. Needs only a SayIntentions flight
   running, no developer key. FSTrack only listens for the answer for 20 minutes after each request.
+  **Message to ATC** sends a free-text datalink message (telex) the same way, to the station you name
+  (the airport or centre, like KSEA or KZSE); answers show with the clearance.
 - **Import from other trackers** (Logbook → Import flights): CSV or JSON exports from Volanta, Little
   Navmap, SimToolkitPro or a spreadsheet. Columns are recognised by their usual names, you see what
   was found before anything is added, and flights already in your logbook are skipped. For each aircraft in
