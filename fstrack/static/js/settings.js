@@ -175,6 +175,10 @@ if (window.FSTrackAndroid?.isStandalone) {
     $("app-version").textContent = `v${window.FSTrackAndroid.appVersion()}`;
     $("app-update").addEventListener("click", () => window.FSTrackAndroid.checkForUpdates());
   }
+  if (window.FSTrackAndroid.testNotifications) {  // apps from 0.20.2 on; with or without a PC, to see what they look like
+    $("app-notify-test").addEventListener("click", () => window.FSTrackAndroid.testNotifications());
+    $("app-test-row").classList.remove("hidden");
+  }
   if (!STANDALONE && window.FSTrackAndroid.notifySettings) {  // apps from 0.20.0 on: flight notifications
     const boxes = [...document.querySelectorAll("[data-notify]")];
     // Also called by the app when Android's permission may have changed.
@@ -189,10 +193,6 @@ if (window.FSTrackAndroid?.isStandalone) {
       window.onAndroidNotify();
     });
     $("app-notify-allow").addEventListener("click", () => window.FSTrackAndroid.allowNotifications());
-    if (window.FSTrackAndroid.testNotifications) {  // apps from 0.20.2 on
-      $("app-notify-test").addEventListener("click", () => window.FSTrackAndroid.testNotifications());
-      $("app-notify-test").classList.remove("hidden");
-    }
     $("app-notify").classList.remove("hidden");
     window.onAndroidNotify();
   }
