@@ -189,6 +189,10 @@ if (window.FSTrackAndroid?.isStandalone) {
       window.onAndroidNotify();
     });
     $("app-notify-allow").addEventListener("click", () => window.FSTrackAndroid.allowNotifications());
+    if (window.FSTrackAndroid.testNotifications) {  // apps from 0.20.2 on
+      $("app-notify-test").addEventListener("click", () => window.FSTrackAndroid.testNotifications());
+      $("app-notify-test").classList.remove("hidden");
+    }
     $("app-notify").classList.remove("hidden");
     window.onAndroidNotify();
   }

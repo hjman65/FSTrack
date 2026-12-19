@@ -41,6 +41,12 @@ class FlightWatch : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_TEST) {
+            channels()
+            showSamples()
+            if (!running) stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_ANSWER) {  // WILCO or UNABLE on a datalink notification
             answer(intent.getIntExtra(EXTRA_MSG, 0), intent.getStringExtra(EXTRA_ANSWER) ?: "", intent.getIntExtra(EXTRA_NOTE, 0))
             return START_NOT_STICKY
@@ -166,10 +172,23 @@ class FlightWatch : Service() {
             .putExtra(MapActivity.EXTRA_VIEW, view),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
+    private fun showSamples() {
+        val nm = getSystemService(NotificationManager::class.java)
+        val (alerts, ongoing) = FlightAlerts.samples(System.currentTimeMillis())
+        // Not the real ongoing one: this one can be swiped away, and doesn't replace a flight's.
+        nm.notify(ID_SAMPLE_ONGOING, build(ongoing, NotifySettings(), sample = true))
+        for (a in alerts) nm.notify(a.id, alert(a))
+    }
+
     /** Send the answer to the PC, off the main thread, and say how it went on the notification. */
     private fun answer(msgId: Int, answer: String, note: Int) {
-        val pc = Store.load(this) ?: return
         val nm = getSystemService(NotificationManager::class.java)
+        if (msgId < 0) {  // a test notification
+            nm.cancel(note)
+            if (!running) stopSelf()
+            return
+        }
+        val pc = Store.load(this) ?: return
         thread(name = "datalink-answer") {
             val error = try {
                 Net.datalinkReply(pc, msgId, answer)
@@ -184,16 +203,19 @@ class FlightWatch : Service() {
         }
     }
 
-    private fun build(o: Ongoing, s: NotifySettings): Notification {
-        val stop = PendingIntent.getService(this, 1, Intent(this, FlightWatch::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE)
+    private fun build(o: Ongoing, s: NotifySettings, sample: Boolean = false): Notification {
         val b = builder(if (s.ongoing) CH_FLIGHT else CH_QUIET)
             .setContentIntent(openApp())
-            .setOngoing(true)
+            .setOngoing(!sample)
+            .setAutoCancel(sample)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_PROGRESS)
-            .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+        if (!sample) {
+            val stop = PendingIntent.getService(this, 1, Intent(this, FlightWatch::class.java).setAction(ACTION_STOP),
+                PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(Notification.Action.Builder(null, "Stop", stop).build())
+        }
         if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         if (!s.ongoing) return b.setContentTitle("FSTrack is following your flight").setContentText("For takeoff, landing and descent alerts").build()
         b.setContentTitle(o.title).setContentText(o.text)
@@ -229,6 +251,8 @@ class FlightWatch : Service() {
     companion object {
         const val ACTION_STOP = "io.github.hjman65.fstrack.STOP_WATCH"
         const val ACTION_ANSWER = "io.github.hjman65.fstrack.DATALINK_ANSWER"
+        private const val ACTION_TEST = "io.github.hjman65.fstrack.TEST_NOTIFICATIONS"
+        private const val ID_SAMPLE_ONGOING = 2
         private const val EXTRA_MSG = "msg"
         private const val EXTRA_ANSWER = "answer"
         private const val EXTRA_NOTE = "note"
@@ -242,6 +266,11 @@ class FlightWatch : Service() {
 
         fun notificationsAllowed(ctx: Context): Boolean =
             ctx.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+
+        /** One of each notification, with a made-up flight. Call while the app is on screen. */
+        fun showSamples(ctx: Context) {
+            ctx.startService(Intent(ctx, FlightWatch::class.java).setAction(ACTION_TEST))
+        }
 
         /** Start following the flight, or stop if there's nothing to show. Call while the app is on screen. */
         fun update(ctx: Context) {

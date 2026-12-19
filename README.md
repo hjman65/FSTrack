@@ -315,7 +315,8 @@ progress bar. Turn each one on or off under **Phone app → Notifications** in t
 Settings. They come straight from FSTrack on your PC, so the phone has to be on the same Wi‑Fi, but the
 app can be closed. Top of descent and time left need a SimBrief plan for the flight. To keep asking the
 PC, Android shows a notification the whole time; it goes away by itself about 15 minutes after the sim
-stops with the app closed, or when you tap **Stop** on it.
+stops with the app closed, or when you tap **Stop** on it. **Show test notifications** (in Settings, or on the
+"Can't reach" screen when the PC is off) shows one of each with a made-up flight.
 
 **Without a PC:** tap **Use without a PC** on the first screen (or in the app's Settings). You get the
 same map with weather, VATSIM, airport diagrams, SayIntentions' ATIS and frequencies (with your keys) and

@@ -193,6 +193,29 @@ class FlightAlerts {
             return if (m >= 60) "${m / 60}h ${(m % 60).toString().padStart(2, '0')}m" else "$m min"
         }
 
+        /**
+         * One of each notification, made from a made-up flight by the same code as the real ones, so they can
+         * be seen without a PC or a flight (Settings → "Show test notifications"). The clearance's [Alert.msgId]
+         * is negative: answering it goes nowhere.
+         */
+        fun samples(nowMs: Long): Pair<List<Alert>, Ongoing> {
+            val all = NotifySettings()
+            val fa = FlightAlerts()
+            fa.alerts(JSONObject().put("boot", "test"), all)  // the baseline: nothing yet
+            val b = JSONObject()
+                .put("boot", "test").put("connected", true).put("sim", "Test").put("phase", "airborne").put("flight_id", "test")
+                .put("callsign", "ASA42").put("origin", "KSEA").put("destination", "KPDX")
+                .put("progress", 0.35).put("left_s", 2400).put("tod_in_s", 1740).put("tod_nm", 212)
+                .put("events", JSONArray()
+                    .put(JSONObject().put("seq", 1).put("event", "takeoff").put("ago_s", 0))
+                    .put(JSONObject().put("seq", 2).put("event", "touchdown:-142").put("ago_s", 0)))
+                .put("datalink", JSONArray().put(JSONObject().put("id", 1).put("from", "KSEA").put("ago_s", 0).put("answered", JSONObject.NULL)
+                    .put("text", "CLD 1402 KSEA PDC 001 ASA42 CLRD TO KPDX OFF 16L VIA SUMMA1\nSQUAWK 4321 TEST ONLY")
+                    .put("answers", JSONArray(listOf("WILCO", "UNABLE", "STANDBY")))))
+            val alerts = fa.alerts(b, all).map { if (it.msgId != null) it.copy(msgId = -1) else it }
+            return alerts to ongoing(b, "your PC", nowMs)
+        }
+
         /** The ongoing notification. [b] is null when the PC doesn't answer. */
         fun ongoing(b: JSONObject?, pcName: String, nowMs: Long): Ongoing {
             if (b == null) return Ongoing("Can't reach $pcName", "Is FSTrack running, on the same Wi-Fi?", null, null)

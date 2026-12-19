@@ -99,6 +99,18 @@ class FlightAlertsTest {
     }
 
     @Test
+    fun testNotificationsShowOneOfEach() {
+        val (alerts, ongoing) = FlightAlerts.samples(1_000_000L)
+        assertEquals(listOf(FlightAlerts.ID_TAKEOFF, FlightAlerts.ID_LANDING, FlightAlerts.ID_TOD), alerts.map { it.id }.filter { it < 100 })
+        val clearance = alerts.single { it.msgId != null }
+        assertEquals("Clearance from KSEA", clearance.title)
+        assertEquals(-1, clearance.msgId)  // answering it goes nowhere
+        assertEquals(listOf("WILCO", "UNABLE", "STANDBY"), clearance.answers)
+        assertEquals("40 min left", ongoing.text)
+        assertEquals(1_000_000L + 2_400_000L, ongoing.endsAtMs)
+    }
+
+    @Test
     fun formatsMinutes() {
         assertEquals("25 min", FlightAlerts.fmtMins(25.2))
         assertEquals("2h 05m", FlightAlerts.fmtMins(125.0))

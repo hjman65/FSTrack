@@ -33,6 +33,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import kotlin.concurrent.thread
 
 /**
@@ -49,6 +50,7 @@ class MapActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var errorBox: LinearLayout
     private lateinit var errorText: TextView
+    private var samplesWanted = false
     private val main = Handler(Looper.getMainLooper())
     private var reconnecting = false
     private val retry = Runnable { reconnect() }
@@ -109,9 +111,23 @@ class MapActivity : Activity() {
         requestPermissions(arrayOf(PERMISSION), REQUEST_NOTIFY)
     }
 
+    /** One of each notification with a made-up flight, to see what they look like. */
+    private fun testNotifications() {
+        if (!FlightWatch.notificationsAllowed(this)) {
+            samplesWanted = true  // once allowed
+            askForNotifications(firstTime = false)
+            return
+        }
+        samplesWanted = false
+        FlightWatch.showSamples(this)
+        Toast.makeText(this, "Test notifications sent: pull down to see them", Toast.LENGTH_SHORT).show()
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQUEST_NOTIFY) return
+        if (samplesWanted && FlightWatch.notificationsAllowed(this)) testNotifications()
+        samplesWanted = false
         FlightWatch.update(this)
         notifyPage()
     }
@@ -169,6 +185,7 @@ class MapActivity : Activity() {
             addView(btn("Try now") { reconnect() }, LinearLayout.LayoutParams(dp(240), -2))
             addView(btn("Use without the PC") { useWithoutPc() }, LinearLayout.LayoutParams(dp(240), -2).apply { topMargin = dp(10) })
             addView(btn("Connect to another PC") { connectToPc() }, LinearLayout.LayoutParams(dp(240), -2).apply { topMargin = dp(10) })
+            addView(btn("Show test notifications") { testNotifications() }, LinearLayout.LayoutParams(dp(240), -2).apply { topMargin = dp(10) })
         }
     }
 
@@ -358,6 +375,11 @@ class MapActivity : Activity() {
         @JavascriptInterface
         fun allowNotifications() {
             runOnUiThread { askForNotifications(firstTime = false) }
+        }
+
+        @JavascriptInterface
+        fun testNotifications() {
+            runOnUiThread { this@MapActivity.testNotifications() }
         }
 
         @JavascriptInterface
